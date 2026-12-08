@@ -61,7 +61,7 @@ function createCard() {
 	card.state = element("div", "state");
 	const metrics = element("dl");
 	for (const [key, title] of [["phone", "No celular"], ["total", "Até o OBS"], ["battery", "Bateria"],
-			["heat", "Temperatura"], ["quality", "Qualidade"], ["sound", "Áudio (pico)"]]) {
+			["heat", "Temperatura"], ["quality", "Qualidade"], ["sound", "Áudio (pico)"], ["file", "Gravação"]]) {
 		const box = element("div");
 		card.values[key] = element("dd");
 		box.append(element("dt", "", title), card.values[key]);
@@ -157,6 +157,10 @@ function show(card, camera) {
 	set("sound", state && known(state.audio_db) ? state.audio_db + " dB" : "desligado",
 		state && state.audio_db >= -1);
 
+	const clock = s => [s / 3600, s / 60 % 60, s % 60].map(n => String(Math.floor(n)).padStart(2, "0")).join(":");
+	const saving = state && known(state.gravando_s);
+	set("file", saving ? "● " + clock(state.gravando_s) + " · cabem " + state.livre_min + " min" : "parada",
+		saving && state.livre_min < 15);
 	const controls = (state && state.controles) || [];
 	card.details.hidden = controls.length === 0;
 	const text = JSON.stringify(controls);

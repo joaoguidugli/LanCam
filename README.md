@@ -33,6 +33,13 @@ permissão do microfone). A própria fonte PonteCam aparece no mixer, com o som 
 ajuste fino em Propriedades avançadas de áudio. Dá para ligar e desligar pelo painel depois que a
 permissão foi concedida. Só no modo Plugin OBS.
 
+**Gravar no celular:** botão **Gravar**, ou **Controles → Gravar no celular** no painel. Funciona com
+ou sem transmissão e continua se a rede cair. Os arquivos ficam em `Movies/PonteCam`, em MP4
+fragmentado (o mesmo vídeo do envio, com AAC 320 kbps): se o app cair, perdem-se só os últimos
+segundos. O nome leva a câmera, a data e o timecode do primeiro quadro, por exemplo
+`PonteCam_cam1_2026-12-08_TC20-16-32-04.mp4`. A tela mostra quantos minutos ainda cabem. Trocar de
+lente com outra câmera, de resolução ou sair do app encerra o arquivo.
+
 **Painel das câmeras no OBS:** menu **Painéis** (Docks) → **Painéis de navegador personalizados**;
 nome `PonteCam`, endereço `http://127.0.0.1:9020`. Mostra uma ficha por fonte: tally, atraso no
 celular e até o OBS, bateria, temperatura e qualidade. Em **Controles** dá para mudar de longe lente,

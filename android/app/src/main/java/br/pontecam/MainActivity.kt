@@ -39,6 +39,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
+import java.util.Locale
 
 class MainActivity : Activity(), SurfaceHolder.Callback {
 
@@ -71,6 +72,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var surfaceReady = false
     private var streamer: Streamer? = null     // câmera aberta (prévia e envio)
     private var live = false
+    private var recording = false
+    private lateinit var recordButton: TextView
+    private lateinit var recordInfo: TextView
     @Volatile private var publishedControls = "[]"
     private lateinit var audioSlot: FrameLayout
 
@@ -137,10 +141,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         startButton = Ui.tile(this, R.drawable.ic_play, "Iniciar") {
             if (live) stopLive() else goLive()
         }
+        recordButton = Ui.tile(this, R.drawable.ic_record, "Gravar") {
+            if (recording) stopRecording() else startRecording(askAudio = true)
+        }
+        recordInfo = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setShadowLayer(6f, 0f, 0f, Color.BLACK)
+            visibility = View.GONE
+        }
         imageButton = Ui.tile(this, R.drawable.ic_tune, "Imagem") { togglePanel(imagePanel) }
         settingsButton = Ui.tile(this, R.drawable.ic_settings, "Ajustes") { togglePanel(settingsPanel) }
         leftBar = column(gridButton, darkButton)
-        rightBar = column(startButton, imageButton, settingsButton)
+        rightBar = column(startButton, recordButton, imageButton, settingsButton)
 
         imagePanel = ImagePanel(this, image) {
             applyImageChange()
@@ -158,6 +171,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             addView(stage, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
             addView(status, place(-2, -2, Gravity.TOP or Gravity.START, left = bar))
             addView(deviceInfo, place(-2, -2, Gravity.TOP or Gravity.END, right = bar))
+            addView(recordInfo, place(-2, -2, Gravity.BOTTOM or Gravity.START, left = bar))
             addView(lensRow, place(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
             addView(leftBar, place(-2, -2, Gravity.CENTER_VERTICAL or Gravity.START, left = edge))
             addView(rightBar, place(-2, -2, Gravity.CENTER_VERTICAL or Gravity.END, right = edge))
@@ -187,6 +201,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     lenses.indexOf(lens)) { selectLens(lenses[it]) })
             }
             add(Control.Toggle("blackout", "Tela preta no celular", blackout.visibility == View.VISIBLE, ::setBlackout))
+            add(Control.Toggle("record", "Gravar no celular", recording) {
+                // Comando de longe não abre pedido de permissão na tela: sem microfone, grava só a imagem.
+                if (it) startRecording(askAudio = false) else stopRecording()
+            })
             addAll(imageControls(image, caps, current.fps))
             add(Control.Section("Áudio"))
             // A permissão só se concede na tela do celular.
@@ -206,8 +224,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         AppLog.i("comando do PC: $text")
         val changed = controls().applyCommand(command)
         if (!changed) return AppLog.w("comando recusado: $text")
-        // Lente, tela preta e áudio já se resolvem sozinhos; o resto é imagem.
-        if (command.optString("id") !in listOf("lens", "blackout", "audio")) {
+        // Lente, tela preta, gravação e áudio já se resolvem sozinhos; o resto é imagem.
+        if (command.optString("id") !in listOf("lens", "blackout", "record", "audio")) {
             applyImageChange()
             showControls()
         } else {
@@ -404,7 +422,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun scheduleHide() {
         val view = surfaceView
         view.removeCallbacks(hideControls)
-        if (live && !panelOpen) view.postDelayed(hideControls, 6000)
+        if ((live || recording) && !panelOpen) view.postDelayed(hideControls, 6000)
     }
 
     private fun setControlsHidden(hidden: Boolean) {
@@ -570,12 +588,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     /** Mudança que exige reabrir a câmera; se estava no ar, volta ao ar. */
     private fun reopenAfter(change: () -> Unit) {
         val wasLive = live
+        val wasRecording = recording
         closeCamera()
         change()
         // Dá tempo de a câmera fechar antes de abrir de novo.
         surfaceView.postDelayed({
             openCamera()
             if (wasLive) goLive()
+            if (wasRecording) startRecording(askAudio = false) // num arquivo novo
         }, 500)
     }
 
@@ -673,6 +693,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun closeCamera() {
+        stopRecording()
         stopLive()
         streamer?.close()
         streamer = null
@@ -701,7 +722,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         // Bitrate mudou desde que a câmera abriu: o codificador precisa ser recriado.
         val open = streamer
-        if (open != null && open.bitrate != minOf(wantedBitrate(), profile?.maxBitrate ?: 0)) {
+        // Gravando, a câmera não é reaberta: o bitrate novo fica para depois.
+        if (!recording && open != null && open.bitrate != minOf(wantedBitrate(), profile?.maxBitrate ?: 0)) {
             open.close()
             streamer = null
             surfaceView.postDelayed(::goLive, 500)
@@ -743,6 +765,61 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (wasLive) showIdle()
     }
 
+    private val cameraNumber get() = (camera.text.toString().toIntOrNull() ?: 1).coerceIn(1, 8)
+
+    private fun startRecording(askAudio: Boolean) {
+        if (recording || !hasCameraPermission) return
+        if (askAudio && !hasAudioPermission) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), RECORD_REQUEST)
+            return
+        }
+        openCamera()
+        val current = streamer ?: return
+        recording = true
+        current.startRecording(host.text.toString().trim(), cameraNumber, hasAudioPermission) { message ->
+            runOnUiThread {
+                showRecording(false)
+                showNote(message)
+            }
+        }
+        showRecording(true)
+        recordInfo.post(updateRecordInfo)
+    }
+
+    private fun stopRecording() {
+        if (!recording) return
+        streamer?.stopRecording()
+        showRecording(false)
+        showNote("Gravação salva em Movies/PonteCam")
+    }
+
+    private fun showRecording(on: Boolean) {
+        recording = on
+        recordButton.text = if (on) "Parar grav." else "Gravar"
+        recordButton.setCompoundDrawablesWithIntrinsicBounds(
+            0, if (on) R.drawable.ic_stop else R.drawable.ic_record, 0, 0)
+        if (!on) {
+            recordInfo.removeCallbacks(updateRecordInfo)
+            recordInfo.visibility = View.GONE
+        }
+        setControlsHidden(false)
+        scheduleHide()
+        publishControls()
+    }
+
+    /** Tempo gravado e o que ainda cabe; continua na tela mesmo com os botões escondidos. */
+    private val updateRecordInfo = object : Runnable {
+        override fun run() {
+            if (!recording) return
+            streamer?.recording?.let { (seconds, minutes) ->
+                recordInfo.text = String.format(Locale.US, "● REC %02d:%02d:%02d  ·  cabem mais %d min",
+                    seconds / 3600, seconds / 60 % 60, seconds % 60, minutes)
+                recordInfo.visibility = View.VISIBLE
+            }
+            recordInfo.postDelayed(this, 1000)
+        }
+    }
+
     private fun showStartButton(running: Boolean) {
         startButton.text = if (running) "Parar" else "Iniciar"
         startButton.setCompoundDrawablesWithIntrinsicBounds(
@@ -777,6 +854,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         AppLog.i("permissões: ${permissions.zip(grantResults.toList())}")
+        if (requestCode == RECORD_REQUEST) {
+            // Negado o microfone, grava só a imagem.
+            startRecording(askAudio = false)
+            publishControls()
+            return
+        }
         if (requestCode == AUDIO_REQUEST) {
             val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
             setAudio(granted)
@@ -801,5 +884,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private companion object {
         const val DEFAULT_MBPS = 50
         const val AUDIO_REQUEST = 2
+        const val RECORD_REQUEST = 3
     }
 }

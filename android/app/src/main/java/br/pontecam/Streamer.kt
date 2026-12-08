@@ -1,7 +1,9 @@
 package br.pontecam
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
@@ -88,12 +90,86 @@ class Streamer(
     @Volatile private var stopped = false
     private var sendAudio = false
 
-    /** Liga ou desliga o som do celular; vale na hora se já estiver no ar pelo plugin. */
+    // O envio e a gravação dividem o relógio do PC, o microfone e os quadros.
+    @Volatile private var recorder: Recorder? = null
+    @Volatile private var microphone: Microphone? = null
+    @Volatile private var clock: ClockSync? = null
+    private var clockHost = ""
+    private var frame = 0
+    @Volatile private var delayMs = 0L
+
+    /** Segundos já gravados e minutos que ainda cabem; nulo se não estiver gravando. */
+    val recording: Pair<Long, Long>? get() = recorder?.let { it.seconds to it.minutesLeft }
+
+    /** Liga ou desliga o envio do som do celular; vale na hora se já estiver no ar pelo plugin. */
     fun setAudio(on: Boolean) {
         handler.post {
             sendAudio = on
-            air?.updateAudio()
+            updateAudio()
         }
+    }
+
+    /** Grava no celular, esteja no ar ou não. [host] é o PC que dá a hora; pode estar vazio. */
+    fun startRecording(host: String, cameraNumber: Int, withAudio: Boolean, onFailure: (String) -> Unit) {
+        handler.post {
+            if (recorder != null || stopped) return@post
+            recorder = Recorder(context, profile, bitrate, cameraNumber, withAudio) { message ->
+                handler.post { endRecording() }
+                onFailure(message)
+            }
+            if (air == null) clockHost = host
+            updateClock()
+            updateAudio()
+            updateTarget()
+            requestKeyFrame() // o arquivo começa num quadro-chave
+        }
+    }
+
+    fun stopRecording() {
+        handler.post { endRecording() }
+    }
+
+    private fun endRecording() {
+        val current = recorder ?: return
+        recorder = null
+        current.stop()
+        if (stopped) return
+        updateAudio()
+        updateClock()
+        updateTarget()
+    }
+
+    private fun updateClock() {
+        val needed = (recorder != null || air != null) && clockHost.isNotEmpty()
+        if (needed && clock == null) clock = ClockSync(clockHost).also { it.start() }
+        if (!needed) {
+            clock?.stop()
+            clock = null
+        }
+    }
+
+    /** O microfone fica ligado enquanto a gravação ou o envio precisarem dele. */
+    private fun updateAudio() {
+        val granted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val needed = granted && (recorder != null || sendAudio && air?.sendsAudio == true)
+        if (needed && microphone == null) {
+            microphone = Microphone(context) { pcm, channels, captureUs ->
+                recorder?.audio(pcm, channels, captureUs)
+                val capturePc = clock?.estimate?.let { captureUs + it.offsetUs } ?: 0L
+                air?.audio(pcm, channels, capturePc)
+            }.also { it.start() }
+        } else if (!needed) {
+            microphone?.stop()
+            microphone = null
+        }
+    }
+
+    /** A câmera só alimenta o codificador quando alguém vai usar os quadros. */
+    private fun updateTarget() {
+        val builder = request ?: return
+        val surface = encoderSurface ?: return
+        if (air != null || recorder != null) builder.addTarget(surface) else builder.removeTarget(surface)
+        applyImage()
     }
 
     /** Abre a câmera e mostra a prévia. */
@@ -113,6 +189,12 @@ class Streamer(
             AppLog.i("iniciar envio: $link")
             air?.close()
             air = OnAir(link, remote, onStatus)
+            if (clockHost != link.host) {
+                clock?.stop()
+                clock = null
+                clockHost = link.host
+            }
+            updateClock()
             // Se a câmera ainda está abrindo, o envio começa quando ela terminar.
             startSending()
         }
@@ -124,8 +206,9 @@ class Streamer(
             air = null
             AppLog.i("parar envio")
             current.close()
-            encoderSurface?.let { request?.removeTarget(it) }
-            applyImage()
+            updateAudio()
+            updateClock()
+            updateTarget()
         }
     }
 
@@ -133,8 +216,13 @@ class Streamer(
         stopped = true
         handler.post {
             AppLog.i("fechando câmera")
+            endRecording()
             air?.close()
             air = null
+            microphone?.stop()
+            microphone = null
+            clock?.stop()
+            clock = null
             runCatching { session?.close() }
             runCatching { camera?.close() }
             runCatching { codec?.stop() }
@@ -146,10 +234,10 @@ class Streamer(
 
     private fun startSending() {
         val current = air ?: return
-        val builder = request ?: return
-        encoderSurface?.let { builder.addTarget(it) }
-        applyImage()
+        if (request == null) return
+        updateTarget()
         current.start()
+        updateAudio()
         requestKeyFrame()
     }
 
@@ -227,7 +315,7 @@ class Streamer(
                         set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                             CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
                     }
-                    if (air != null) startSending() else applyImage()
+                    if (air != null) startSending() else updateTarget()
                 }
 
                 override fun onConfigureFailed(s: CameraCaptureSession) = fail("A câmera recusou $profile")
@@ -375,7 +463,7 @@ class Streamer(
             runCatching {
                 val buffer = codec.getOutputBuffer(index) ?: return
                 val isConfig = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
-                if (!isConfig && info.size > 0) air?.send(buffer, info)
+                if (!isConfig && info.size > 0) process(buffer, info)
                 codec.releaseOutputBuffer(index, false)
             }.onFailure { AppLog.e("saída do codificador", it) }
         }
@@ -408,6 +496,58 @@ class Streamer(
             .put("estabilizacao", caps.ois))
         .toString()
 
+    /** Carimba o quadro com timecode e hora, e o entrega ao envio e à gravação. */
+    private fun process(encoded: ByteBuffer, info: MediaCodec.BufferInfo) {
+        val current = air
+        val file = recorder
+        if (current == null && file == null) return
+        val sensorUs = info.presentationTimeUs
+        // Cada aparelho marca os quadros no relógio monotônico (não conta o repouso) ou no de
+        // inicialização (conta). O certo é o que dá uma idade pequena e positiva.
+        val monotonicAge = System.nanoTime() / 1000 - sensorUs
+        val boottimeAge = ClockSync.nowUs() - sensorUs
+        val boottime = sensorClockIsBoottime
+            ?: (monotonicAge !in 0..2_000_000 && boottimeAge in 0..2_000_000)
+                .also { sensorClockIsBoottime = it }
+        val ageUs = if (boottime) boottimeAge else monotonicAge
+        // Média curta, para o número do painel não pular a cada quadro.
+        delayMs = if (delayMs == 0L) ageUs / 1000 else (delayMs * 7 + ageUs / 1000) / 8
+        val captureMono = ClockSync.nowUs() - ageUs
+        val captureUtc = System.currentTimeMillis() * 1000 - ageUs
+        val sync = clock?.estimate
+        val capturePc = sync?.let { captureMono + it.offsetUs } ?: 0L
+        // Com sincronia, o timecode segue o relógio do PC, o mesmo do áudio.
+        val timecode = timecodes.next(sensorUs, if (sync != null) capturePc else captureUtc)
+        val userData = TimeSei.userData(frame++, captureMono, captureUtc, capturePc, sync?.rttUs ?: 0L, ageUs)
+        val nal = bitstream.sei(timecode, userData)
+
+        encoded.position(info.offset)
+        encoded.limit(info.offset + info.size)
+        val picture = ByteArray(info.size).also { encoded.get(it) }
+        val data = nal + bitstream.clean(picture)
+        val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+
+        file?.video(data, captureMono, key, timecode, parameterSets())
+        current?.send(data, key, sensorUs, info.flags)
+
+        if (frame % profile.fps == 0) {
+            val dropped = current?.dropped ?: 0
+            AppLog.i("codificado_ms=${ageUs / 1000} descartados=$dropped relogio=${sync != null}",
+                toFile = frame % (profile.fps * 10) == 0)
+            current?.report(timecode, ageUs / 1000, sync != null)
+        }
+    }
+
+    /** Parâmetros do fluxo como o MP4 os pede: um bloco no HEVC, SPS e PPS separados no H.264. */
+    private fun parameterSets(): List<ByteArray> {
+        if (profile.codec == Codec.HEVC) {
+            return if (bitstream.parameterSets.isEmpty()) emptyList() else listOf(bitstream.parameterSets)
+        }
+        val sps = bitstream.sps ?: return emptyList()
+        val pps = bitstream.pps ?: return emptyList()
+        return listOf(Bitstream.START + sps, Bitstream.START + pps)
+    }
+
     private fun fail(message: String, cause: Throwable? = null) {
         AppLog.e(message, cause)
         onError(message)
@@ -419,30 +559,20 @@ class Streamer(
         private val remote: Remote,
         private val onStatus: (String) -> Unit,
     ) : ConnectChecker {
-        private val clock = ClockSync(link.host)
         private var client: SrtClient? = null
         private var direct: DirectSender? = null
         @Volatile private var connected = false
         @Volatile private var closed = false
         private var started = false
-        private var frame = 0
         private var firstPtsUs = -1L
-        @Volatile private var delayMs = 0L
-        @Volatile private var microphone: Microphone? = null
 
-        /** O som só vai pelo plugin, enquanto no ar e pedido. */
-        fun updateAudio() {
-            val sender = direct
-            if (sendAudio && sender != null && !closed) {
-                if (microphone != null) return
-                microphone = Microphone(context) { pcm, channels, captureUs ->
-                    val capturePc = clock.estimate?.let { captureUs + it.offsetUs } ?: 0L
-                    sender.sendAudio(pcm, channels, capturePc)
-                }.also { it.start() }
-            } else {
-                microphone?.stop()
-                microphone = null
-            }
+        /** O som só vai pelo plugin. */
+        val sendsAudio get() = direct != null && !closed
+
+        val dropped: Long get() = direct?.dropped ?: client?.droppedVideoFrames ?: 0L
+
+        fun audio(pcm: ByteArray, channels: Int, capturePcUs: Long) {
+            if (sendAudio) direct?.sendAudio(pcm, channels, capturePcUs)
         }
 
         /** Aparelho, atraso no celular e controles, para o painel do OBS. */
@@ -450,13 +580,13 @@ class Streamer(
             .put("atraso_ms", delayMs)
             .put("qualidade", profile.toString())
             .apply { microphone?.let { put("audio_db", it.takePeakDb()) } }
+            .apply { recording?.let { put("gravando_s", it.first).put("livre_min", it.second) } }
             .put("controles", JSONArray(remote.controls()))
             .toString()
 
         fun start() {
             if (started) return
             started = true
-            clock.start()
             if (link.pluginMode) {
                 direct = DirectSender(
                     link.host, link.pluginPort, ::hello, ::requestKeyFrame,
@@ -466,7 +596,6 @@ class Streamer(
                     AppLog.i(message)
                     report(message)
                 }.also { it.start() }
-                updateAudio()
             } else {
                 client = SrtClient(this).also {
                     it.setVideoCodec(if (profile.codec == Codec.HEVC) VideoCodec.H265 else VideoCodec.H264)
@@ -480,10 +609,8 @@ class Streamer(
 
         fun close() {
             closed = true
-            updateAudio()
             client?.disconnect()
             direct?.stop()
-            if (started) clock.stop()
         }
 
         fun sendVideoInfo() {
@@ -492,55 +619,25 @@ class Streamer(
             client?.setVideoInfo(ByteBuffer.wrap(sps), ByteBuffer.wrap(pps), bitstream.vps?.let { ByteBuffer.wrap(it) })
         }
 
-        fun send(encoded: ByteBuffer, info: MediaCodec.BufferInfo) {
+        fun send(data: ByteArray, key: Boolean, sensorUs: Long, flags: Int) {
             if (!started) return
-            val sensorUs = info.presentationTimeUs
-            // Cada aparelho marca os quadros no relógio monotônico (não conta o repouso) ou no de
-            // inicialização (conta). O certo é o que dá uma idade pequena e positiva.
-            val monotonicAge = System.nanoTime() / 1000 - sensorUs
-            val boottimeAge = ClockSync.nowUs() - sensorUs
-            val boottime = sensorClockIsBoottime
-                ?: (monotonicAge !in 0..2_000_000 && boottimeAge in 0..2_000_000)
-                    .also { sensorClockIsBoottime = it }
-            val ageUs = if (boottime) boottimeAge else monotonicAge
-            // Média curta, para o número do painel não pular a cada quadro.
-            delayMs = if (delayMs == 0L) ageUs / 1000 else (delayMs * 7 + ageUs / 1000) / 8
-            val captureMono = ClockSync.nowUs() - ageUs
-            val captureUtc = System.currentTimeMillis() * 1000 - ageUs
-            val sync = clock.estimate
-            val capturePc = sync?.let { captureMono + it.offsetUs } ?: 0L
-            // Com sincronia, o timecode segue o relógio do PC, o mesmo do áudio.
-            val timecode = timecodes.next(sensorUs, if (sync != null) capturePc else captureUtc)
-            val userData = TimeSei.userData(frame++, captureMono, captureUtc, capturePc, sync?.rttUs ?: 0L, ageUs)
-            val nal = bitstream.sei(timecode, userData)
-
-            encoded.position(info.offset)
-            encoded.limit(info.offset + info.size)
-            val picture = ByteArray(info.size).also { encoded.get(it) }
-            val data = nal + bitstream.clean(picture)
-
-            if (firstPtsUs < 0) firstPtsUs = sensorUs
-            val out = MediaCodec.BufferInfo()
-            out.set(0, data.size, sensorUs - firstPtsUs, info.flags)
             val plugin = direct
             if (plugin != null) {
-                val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
                 plugin.send(if (key) bitstream.parameterSets + data else data, key)
             } else {
+                if (firstPtsUs < 0) firstPtsUs = sensorUs
+                val out = MediaCodec.BufferInfo()
+                out.set(0, data.size, sensorUs - firstPtsUs, flags)
                 client?.sendVideo(ByteBuffer.wrap(data), out)
             }
-
-            if (frame % profile.fps == 0) {
-                val dropped = plugin?.dropped ?: client?.droppedVideoFrames ?: 0
-                AppLog.i("codificado_ms=${ageUs / 1000} descartados=$dropped relogio=${sync != null}",
-                    toFile = frame % (profile.fps * 10) == 0)
-                report(
-                    (if (connected) "Conectado" else "Sem conexão") + "  ·  TC $timecode  ·  ${ageUs / 1000} ms" +
-                        (if (dropped > 0) "  ·  $dropped descartados" else "") +
-                        (if (sync == null) "  ·  sem relógio do PC" else ""),
-                )
-            }
         }
+
+        /** Linha de estado na tela do celular, uma vez por segundo. */
+        fun report(timecode: Timecode, ageMs: Long, synced: Boolean) = report(
+            (if (connected) "Conectado" else "Sem conexão") + "  ·  TC $timecode  ·  $ageMs ms" +
+                (if (dropped > 0) "  ·  $dropped descartados" else "") +
+                (if (!synced) "  ·  sem relógio do PC" else ""),
+        )
 
         private fun report(message: String) {
             if (!closed) onStatus(message)

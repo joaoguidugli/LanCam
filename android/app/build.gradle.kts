@@ -25,6 +25,8 @@ android {
 }
 
 dependencies {
+    // MP4 fragmentado da gravação local: o arquivo abre mesmo se o app cair no meio.
+    implementation("androidx.media3:media3-muxer:1.11.1")
     implementation("io.ktor:ktor-network:3.5.2")
     implementation("io.ktor:ktor-network-tls:3.5.2")
     implementation("androidx.annotation:annotation:1.10.0")
