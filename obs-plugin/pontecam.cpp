@@ -1,5 +1,6 @@
 // Fonte "PonteCam" para o OBS: recebe o celular por TCP, decodifica HEVC ou H.264 por hardware com
 // baixo atraso, mostra sem fila e (opcionalmente) ajusta o atraso de uma fonte de áudio.
+// Se o celular mandar o som dele, entrega-o alinhado com a imagem.
 // Avisa o celular do tally e serve o painel das câmeras (estado e controle remoto).
 // Protocolos: docs/protocolo-video.md e docs/protocolo-tempo.md.
 #define WIN32_LEAN_AND_MEAN
@@ -41,6 +42,7 @@ const char UUID[] = "PonteCam-tempo-1";
 constexpr uint8_t MSG_HELLO = 1;
 constexpr uint8_t MSG_VIDEO = 2;
 constexpr uint8_t MSG_STATUS = 3;
+constexpr uint8_t MSG_AUDIO = 4;
 constexpr uint8_t MSG_WELCOME = 0x81;
 constexpr uint8_t MSG_TALLY = 0x82;
 constexpr uint8_t MSG_COMMAND = 0x83;
@@ -79,6 +81,7 @@ struct PonteCam {
 
 	std::vector<int64_t> delays;
 	uint64_t lastReport = 0;
+	uint64_t lastAudio = 0; // 0 enquanto o celular não manda som
 };
 
 // Todas as fontes abertas, para o painel. Ordem das travas: esta antes da settingsLock.
@@ -306,6 +309,54 @@ void decode(PonteCam *cam, std::vector<uint8_t> &data, uint32_t size)
 	}
 }
 
+// Bloco de som: [hora de captura u64][canais u8][PCM 16 bits, 48 kHz].
+void playAudio(PonteCam *cam, const std::vector<uint8_t> &data, uint32_t size)
+{
+	if (size <= 9)
+		return;
+	uint64_t captured = readBigEndian(data.data(), 8);
+	uint32_t channels = data[8];
+	if (channels != 1 && channels != 2)
+		return;
+
+	uint64_t now = os_gettime_ns();
+	uint64_t timestamp = now;
+	if (captured) {
+		// Toca quando o quadro capturado no mesmo instante estiver na tela: o OBS segura o som
+		// até lá. Antes de saber o atraso do vídeo não há como alinhar.
+		int delay = cam->delayMs;
+		if (delay < 0)
+			return;
+		int64_t age = int64_t(unixMicros()) - int64_t(captured);
+		timestamp = now - age * 1000 + int64_t(delay) * 1000000 + obs_get_frame_interval_ns();
+	}
+	if (!cam->lastAudio) {
+		obs_source_set_audio_active(cam->source, true);
+		LOG(LOG_INFO, "recebendo o áudio do celular, %u canal(is)%s", channels,
+		    captured ? "" : " (sem relógio: sem alinhamento)");
+	}
+	cam->lastAudio = now;
+
+	obs_source_audio audio{};
+	audio.data[0] = data.data() + 9;
+	audio.frames = (size - 9) / (2 * channels);
+	audio.speakers = channels == 2 ? SPEAKERS_STEREO : SPEAKERS_MONO;
+	audio.format = AUDIO_FORMAT_16BIT;
+	audio.samples_per_sec = 48000;
+	audio.timestamp = timestamp;
+	obs_source_output_audio(cam->source, &audio);
+}
+
+// Sem som há um segundo: a fonte sai do mixer.
+void stopAudio(PonteCam *cam)
+{
+	if (cam->lastAudio) {
+		cam->lastAudio = 0;
+		obs_source_set_audio_active(cam->source, false);
+		LOG(LOG_INFO, "áudio do celular parado");
+	}
+}
+
 bool readAll(SOCKET s, uint8_t *buffer, uint32_t size)
 {
 	uint32_t done = 0;
@@ -421,6 +472,10 @@ void videoLoop(PonteCam *cam)
 					decode(cam, data, size);
 				else if (type == MSG_STATUS)
 					phoneStatus(cam, data);
+				else if (type == MSG_AUDIO)
+					playAudio(cam, data, size);
+				if (cam->lastAudio && os_gettime_ns() - cam->lastAudio > 1000000000ULL)
+					stopAudio(cam);
 				// Só esta thread escreve no soquete; os quadros chegam 30 vezes por segundo.
 				std::vector<std::string> commands;
 				{
@@ -448,6 +503,9 @@ void videoLoop(PonteCam *cam)
 			cam->commands.clear();
 		}
 		cam->delayMs = -1;
+		cam->delays.clear();
+		cam->lastReport = 0;
+		stopAudio(cam);
 		closeDecoder(cam);
 		closeAtomic(cam->client);
 		obs_source_output_video(cam->source, nullptr);
@@ -620,6 +678,7 @@ void *create(obs_data_t *settings, obs_source_t *source)
 	cam->source = source;
 	cam->port = portFor(settings);
 	obs_source_set_async_unbuffered(source, true);
+	obs_source_set_audio_active(source, false); // só entra no mixer quando houver som
 	clockAcquire();
 	startVideo(cam);
 	update(cam, settings);
@@ -644,7 +703,9 @@ void destroy(void *data)
 
 bool addAudioSource(void *list, obs_source_t *source)
 {
-	if (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) {
+	// O som do próprio celular já vem alinhado; a lista é para microfones de fora.
+	if ((obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) &&
+	    strcmp(obs_source_get_id(source), "pontecam_source") != 0) {
 		const char *name = obs_source_get_name(source);
 		obs_property_list_add_string(static_cast<obs_property_t *>(list), name, name);
 	}
@@ -693,7 +754,7 @@ bool obs_module_load(void)
 	static obs_source_info info{};
 	info.id = "pontecam_source";
 	info.type = OBS_SOURCE_TYPE_INPUT;
-	info.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_DO_NOT_DUPLICATE;
+	info.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_DO_NOT_DUPLICATE;
 	info.get_name = [](void *) { return "PonteCam (celular)"; };
 	info.create = create;
 	info.destroy = destroy;

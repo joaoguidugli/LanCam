@@ -61,7 +61,7 @@ function createCard() {
 	card.state = element("div", "state");
 	const metrics = element("dl");
 	for (const [key, title] of [["phone", "No celular"], ["total", "Até o OBS"], ["battery", "Bateria"],
-			["heat", "Temperatura"], ["quality", "Qualidade"]]) {
+			["heat", "Temperatura"], ["quality", "Qualidade"], ["sound", "Áudio (pico)"]]) {
 		const box = element("div");
 		card.values[key] = element("dd");
 		box.append(element("dt", "", title), card.values[key]);
@@ -153,6 +153,9 @@ function show(card, camera) {
 	set("heat", state && known(state.temperatura) ?
 		Math.round(state.temperatura) + " °C" + (state.aquecendo ? " ⚠" : "") : "—", state && state.aquecendo);
 	set("quality", (state && state.qualidade) || "—");
+	// Perto de 0 dB o som está estourando.
+	set("sound", state && known(state.audio_db) ? state.audio_db + " dB" : "desligado",
+		state && state.audio_db >= -1);
 
 	const controls = (state && state.controles) || [];
 	card.details.hidden = controls.length === 0;

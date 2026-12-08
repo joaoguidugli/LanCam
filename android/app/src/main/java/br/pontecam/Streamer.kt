@@ -86,6 +86,15 @@ class Streamer(
     var onFocusFailed: () -> Unit = {}
 
     @Volatile private var stopped = false
+    private var sendAudio = false
+
+    /** Liga ou desliga o som do celular; vale na hora se já estiver no ar pelo plugin. */
+    fun setAudio(on: Boolean) {
+        handler.post {
+            sendAudio = on
+            air?.updateAudio()
+        }
+    }
 
     /** Abre a câmera e mostra a prévia. */
     fun open() {
@@ -419,11 +428,28 @@ class Streamer(
         private var frame = 0
         private var firstPtsUs = -1L
         @Volatile private var delayMs = 0L
+        @Volatile private var microphone: Microphone? = null
+
+        /** O som só vai pelo plugin, enquanto no ar e pedido. */
+        fun updateAudio() {
+            val sender = direct
+            if (sendAudio && sender != null && !closed) {
+                if (microphone != null) return
+                microphone = Microphone(context) { pcm, channels, captureUs ->
+                    val capturePc = clock.estimate?.let { captureUs + it.offsetUs } ?: 0L
+                    sender.sendAudio(pcm, channels, capturePc)
+                }.also { it.start() }
+            } else {
+                microphone?.stop()
+                microphone = null
+            }
+        }
 
         /** Aparelho, atraso no celular e controles, para o painel do OBS. */
         private fun state() = DeviceState.read(context).json()
             .put("atraso_ms", delayMs)
             .put("qualidade", profile.toString())
+            .apply { microphone?.let { put("audio_db", it.takePeakDb()) } }
             .put("controles", JSONArray(remote.controls()))
             .toString()
 
@@ -440,6 +466,7 @@ class Streamer(
                     AppLog.i(message)
                     report(message)
                 }.also { it.start() }
+                updateAudio()
             } else {
                 client = SrtClient(this).also {
                     it.setVideoCodec(if (profile.codec == Codec.HEVC) VideoCodec.H265 else VideoCodec.H264)
@@ -453,6 +480,7 @@ class Streamer(
 
         fun close() {
             closed = true
+            updateAudio()
             client?.disconnect()
             direct?.stop()
             if (started) clock.stop()

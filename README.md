@@ -28,6 +28,11 @@ na prévia do Modo Estúdio. A fonte continua conectada fora do ar.
 PC, no painel, nas Propriedades da fonte e no log do OBS. Tally e estado no PC existem só no modo
 Plugin OBS.
 
+**Áudio do celular:** em Ajustes, **Enviar áudio do celular ao OBS** (desligado por padrão; pede a
+permissão do microfone). A própria fonte PonteCam aparece no mixer, com o som já alinhado à imagem;
+ajuste fino em Propriedades avançadas de áudio. Dá para ligar e desligar pelo painel depois que a
+permissão foi concedida. Só no modo Plugin OBS.
+
 **Painel das câmeras no OBS:** menu **Painéis** (Docks) → **Painéis de navegador personalizados**;
 nome `PonteCam`, endereço `http://127.0.0.1:9020`. Mostra uma ficha por fonte: tally, atraso no
 celular e até o OBS, bateria, temperatura e qualidade. Em **Controles** dá para mudar de longe lente,

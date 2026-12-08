@@ -72,6 +72,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var streamer: Streamer? = null     // câmera aberta (prévia e envio)
     private var live = false
     @Volatile private var publishedControls = "[]"
+    private lateinit var audioSlot: FrameLayout
 
     // O que o aparelho oferece e o que está escolhido.
     private var profiles = emptyList<Profile>()
@@ -187,6 +188,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             }
             add(Control.Toggle("blackout", "Tela preta no celular", blackout.visibility == View.VISIBLE, ::setBlackout))
             addAll(imageControls(image, caps, current.fps))
+            add(Control.Section("Áudio"))
+            // A permissão só se concede na tela do celular.
+            if (hasAudioPermission) add(Control.Toggle("audio", "Enviar áudio ao OBS", audioWanted, ::setAudio))
+            else add(Control.Note("Para enviar áudio, ligue-o uma vez no celular."))
         }
     }
 
@@ -201,8 +206,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         AppLog.i("comando do PC: $text")
         val changed = controls().applyCommand(command)
         if (!changed) return AppLog.w("comando recusado: $text")
-        // Lente e tela preta já se resolvem sozinhas; o resto é imagem.
-        if (command.optString("id") !in listOf("lens", "blackout")) {
+        // Lente, tela preta e áudio já se resolvem sozinhos; o resto é imagem.
+        if (command.optString("id") !in listOf("lens", "blackout", "audio")) {
             applyImageChange()
             showControls()
         } else {
@@ -297,6 +302,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         camera = field("Câmera nº (várias câmeras)", "camera", "1", InputType.TYPE_CLASS_NUMBER)
         for (i in first until content.childCount) pluginOnly.add(content.getChildAt(i))
         first = content.childCount
+        content.addView(Ui.caption(this, "Enviar áudio do celular ao OBS"))
+        audioSlot = FrameLayout(this)
+        content.addView(audioSlot, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 6) })
+        showAudioChoice()
+        for (i in first until content.childCount) pluginOnly.add(content.getChildAt(i))
+        first = content.childCount
         latency = field("Buffer SRT (ms)", "latency", "40", InputType.TYPE_CLASS_NUMBER)
         for (i in first until content.childCount) srtOnly.add(content.getChildAt(i))
         showModeFields()
@@ -316,6 +327,27 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             background = Ui.rounded(context, Ui.PANEL)
             addView(content)
         }
+    }
+
+    private val hasAudioPermission
+        get() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private val audioWanted get() = prefs.getBoolean("audio", false) && hasAudioPermission
+
+    private fun showAudioChoice() {
+        audioSlot.removeAllViews()
+        audioSlot.addView(Ui.pillToggle(this, listOf("Desligado", "Ligado"), if (audioWanted) 1 else 0) {
+            if (it == 1 && !hasAudioPermission) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), AUDIO_REQUEST)
+            else setAudio(it == 1)
+        })
+    }
+
+    /** Vale na hora, inclusive no ar. */
+    private fun setAudio(on: Boolean) {
+        prefs.edit().putBoolean("audio", on).apply()
+        streamer?.setAudio(on)
+        showAudioChoice()
+        publishControls()
     }
 
     /** Cobre a prévia e baixa o brilho; o envio continua. Dois toques para voltar. */
@@ -635,6 +667,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     showNote("Não consegui focar aí: voltei ao automático")
                 }
             }
+            it.setAudio(audioWanted)
             it.open()
         }
     }
@@ -744,6 +777,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         AppLog.i("permissões: ${permissions.zip(grantResults.toList())}")
+        if (requestCode == AUDIO_REQUEST) {
+            val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            setAudio(granted)
+            if (!granted) showNote("Sem permissão do microfone")
+            return
+        }
         openCamera()
     }
 
@@ -761,5 +800,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private companion object {
         const val DEFAULT_MBPS = 50
+        const val AUDIO_REQUEST = 2
     }
 }

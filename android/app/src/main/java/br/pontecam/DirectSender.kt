@@ -4,6 +4,7 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.nio.ByteBuffer
 import java.util.concurrent.LinkedBlockingQueue
 import kotlin.concurrent.thread
 
@@ -18,7 +19,7 @@ class DirectSender(
     private val onCommand: (String) -> Unit,
     private val onState: (connected: Boolean, message: String) -> Unit,
 ) {
-    private val queue = LinkedBlockingQueue<ByteArray>()
+    private val queue = LinkedBlockingQueue<Pair<Int, ByteArray>>()   // tipo e conteúdo
     @Volatile private var running = false
     @Volatile private var socket: Socket? = null
     @Volatile private var waitingKey = true
@@ -49,8 +50,9 @@ class DirectSender(
                         onState(true, "Conectado ao plugin")
                         nextStatus = 0L
                         while (running) {
-                            write(out, VIDEO, queue.take())
-                            sent++
+                            val (type, payload) = queue.take()
+                            write(out, type, payload)
+                            if (type == VIDEO) sent++
                             // O estado do aparelho vai de carona, a cada 2 s.
                             if (System.nanoTime() >= nextStatus) {
                                 nextStatus = System.nanoTime() + 2_000_000_000L
@@ -103,9 +105,10 @@ class DirectSender(
     fun send(frame: ByteArray, isKey: Boolean) {
         if (socket?.isConnected != true) return
         // Fila cheia: a rede não acompanha. Descarta até o próximo quadro-chave.
-        if (queue.size > 3) {
-            dropped += queue.size
-            queue.clear()
+        val waiting = queue.count { it.first == VIDEO }
+        if (waiting > 3) {
+            dropped += waiting
+            queue.removeIf { it.first == VIDEO }
             waitingKey = true
             requestKeyFrame()
         }
@@ -114,7 +117,15 @@ class DirectSender(
             return
         }
         waitingKey = false
-        queue.offer(frame)
+        queue.offer(VIDEO to frame)
+    }
+
+    /** Um bloco de som: hora de captura no relógio do PC (0 sem sincronia), canais e PCM. */
+    fun sendAudio(pcm: ByteArray, channels: Int, capturePcUs: Long) {
+        if (socket?.isConnected != true) return
+        if (queue.size > 100) return   // um segundo atrasado: a rede parou
+        val payload = ByteBuffer.allocate(9 + pcm.size).putLong(capturePcUs).put(channels.toByte()).put(pcm)
+        queue.offer(AUDIO to payload.array())
     }
 
     fun stop() {
@@ -131,6 +142,7 @@ class DirectSender(
         private const val HELLO = 1
         private const val VIDEO = 2
         private const val STATUS = 3
+        private const val AUDIO = 4
         private const val WELCOME = 0x81
         private const val TALLY = 0x82
         private const val COMMAND = 0x83
