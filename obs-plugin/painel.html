@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PonteCam</title>
+<style>
+	:root { color-scheme: dark; }
+	* { box-sizing: border-box; }
+	body { margin: 0; padding: 8px; background: #1d1f26; color: #e8e9ee; font: 13px/1.35 "Segoe UI", sans-serif; }
+	#empty { color: #9a9ea9; padding: 8px; }
+	.camera { background: #272a33; border: 2px solid transparent; border-radius: 10px; padding: 10px; margin-bottom: 8px; }
+	.camera.program { border-color: #e5332a; }
+	.camera.preview { border-color: #22c55e; }
+	header { display: flex; align-items: baseline; gap: 8px; }
+	h1 { margin: 0; font-size: 14px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.badge { font-size: 11px; font-weight: 600; color: #9a9ea9; }
+	.program .badge { color: #ff6b63; }
+	.preview .badge { color: #4ade80; }
+	.state { color: #9a9ea9; margin: 2px 0 8px; }
+	dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; margin: 0; }
+	dt { color: #9a9ea9; font-size: 11px; }
+	dd { margin: 0; font-size: 15px; font-variant-numeric: tabular-nums; }
+	dd.warn { color: #fbbf24; }
+	.offline dl, .offline details { display: none; }
+	details { margin-top: 8px; }
+	summary { cursor: pointer; color: #9a9ea9; user-select: none; }
+	h2 { margin: 12px 0 2px; font-size: 13px; }
+	.title, .note { display: block; margin: 6px 0 2px; color: #9a9ea9; font-size: 12px; }
+	select, input[type=range] { width: 100%; }
+	select { background: #373b47; color: inherit; border: 0; border-radius: 6px; padding: 5px; }
+	label.check { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<div id="empty">Carregando…</div>
+<div id="list"></div>
+<script>
+"use strict";
+const list = document.getElementById("list");
+const empty = document.getElementById("empty");
+const cards = new Map();
+let holding = false; // com o botão apertado, os controles não são redesenhados
+addEventListener("pointerdown", () => holding = true, true);
+addEventListener("pointerup", () => holding = false, true);
+addEventListener("pointercancel", () => holding = false, true);
+
+function element(tag, className, text) {
+	const node = document.createElement(tag);
+	if (className) node.className = className;
+	if (text !== undefined) node.textContent = text;
+	return node;
+}
+
+function createCard() {
+	const card = { root: element("section", "camera"), values: {}, drawn: "" };
+	const header = element("header");
+	card.name = element("h1");
+	card.badge = element("span", "badge");
+	header.append(card.name, card.badge);
+	card.state = element("div", "state");
+	const metrics = element("dl");
+	for (const [key, title] of [["phone", "No celular"], ["total", "Até o OBS"], ["battery", "Bateria"],
+			["heat", "Temperatura"], ["quality", "Qualidade"]]) {
+		const box = element("div");
+		card.values[key] = element("dd");
+		box.append(element("dt", "", title), card.values[key]);
+		metrics.append(box);
+	}
+	card.details = element("details");
+	card.controls = element("div");
+	card.details.append(element("summary", "", "Controles"), card.controls);
+	card.root.append(header, card.state, metrics, card.details);
+	return card;
+}
+
+async function send(card, id, value) {
+	// Daqui a pouco redesenha com o que o celular disser, mesmo que ele tenha recusado.
+	clearTimeout(card.redraw);
+	card.redraw = setTimeout(() => card.drawn = "", 1500);
+	try {
+		await fetch("/api/command?camera=" + card.number, {
+			method: "POST",
+			headers: { "X-PonteCam": "1", "Content-Type": "application/json" },
+			body: JSON.stringify({ id, valor: value }),
+		});
+	} catch (error) { /* o próximo ciclo mostra o estado real */ }
+}
+
+function drawControls(card, controls) {
+	card.controls.replaceChildren();
+	for (const control of controls) {
+		if (control.tipo === "secao") {
+			card.controls.append(element("h2", "", control.titulo));
+		} else if (control.tipo === "nota") {
+			card.controls.append(element("span", "note", control.titulo));
+		} else if (control.tipo === "escolha") {
+			if (control.titulo) card.controls.append(element("span", "title", control.titulo));
+			const select = element("select");
+			for (const option of control.opcoes) select.add(new Option(option.t, option.v));
+			select.value = String(control.valor);
+			select.onchange = () => { select.blur(); send(card, control.id, Number(select.value)); };
+			card.controls.append(select);
+		} else if (control.tipo === "chave") {
+			const label = element("label", "check");
+			const box = element("input");
+			box.type = "checkbox";
+			box.checked = control.valor;
+			box.onchange = () => send(card, control.id, box.checked);
+			label.append(box, element("span", "", control.titulo));
+			card.controls.append(label);
+		} else if (control.tipo === "faixa") {
+			card.controls.append(element("span", "title", control.titulo));
+			const range = element("input");
+			range.type = "range";
+			range.min = 0;
+			range.max = 100;
+			range.value = control.valor;
+			let last = 0;
+			range.oninput = () => {
+				if (Date.now() - last < 100) return;
+				last = Date.now();
+				send(card, control.id, Number(range.value));
+			};
+			range.onchange = () => { range.blur(); send(card, control.id, Number(range.value)); };
+			card.controls.append(range);
+		}
+	}
+}
+
+function show(card, camera) {
+	const phone = camera.apresentacao;
+	const state = camera.estado;
+	card.number = camera.camera;
+	card.name.textContent = camera.nome;
+	card.root.classList.toggle("offline", !camera.conectado);
+	card.root.classList.toggle("program", camera.conectado && camera.tally === 2);
+	card.root.classList.toggle("preview", camera.conectado && camera.tally === 1);
+	card.badge.textContent = camera.tally === 2 ? "NO AR" : camera.tally === 1 ? "PRÉVIA" : "";
+	card.state.textContent = "Câmera " + camera.camera + " · " +
+		(camera.conectado ? (phone && phone.modelo) || "conectado" : "esperando o celular");
+	if (!camera.conectado) return;
+
+	const set = (key, text, warn) => {
+		card.values[key].textContent = text;
+		card.values[key].classList.toggle("warn", !!warn);
+	};
+	const known = value => typeof value === "number";
+	set("phone", state && known(state.atraso_ms) ? state.atraso_ms + " ms" : "—");
+	set("total", camera.atraso_ms >= 0 ? camera.atraso_ms + " ms" : "—");
+	set("battery", state && known(state.bateria) ? state.bateria + "%" + (state.carregando ? " ⚡" : "") : "—",
+		state && state.bateria <= 20 && !state.carregando);
+	set("heat", state && known(state.temperatura) ?
+		Math.round(state.temperatura) + " °C" + (state.aquecendo ? " ⚠" : "") : "—", state && state.aquecendo);
+	set("quality", (state && state.qualidade) || "—");
+
+	const controls = (state && state.controles) || [];
+	card.details.hidden = controls.length === 0;
+	const text = JSON.stringify(controls);
+	const busy = holding || card.controls.contains(document.activeElement) &&
+		document.activeElement.tagName === "SELECT";
+	if (text !== card.drawn && !busy) {
+		card.drawn = text;
+		drawControls(card, controls);
+	}
+}
+
+async function refresh() {
+	try {
+		const response = await fetch("/api/cameras");
+		const cameras = await response.json();
+		const seen = new Set();
+		for (const camera of cameras) {
+			const key = camera.nome;
+			if (!cards.has(key)) {
+				cards.set(key, createCard());
+				list.append(cards.get(key).root);
+			}
+			seen.add(key);
+			show(cards.get(key), camera);
+		}
+		for (const [key, card] of cards) {
+			if (!seen.has(key)) {
+				card.root.remove();
+				cards.delete(key);
+			}
+		}
+		empty.hidden = cameras.length > 0;
+		empty.textContent = "Nenhuma fonte \"PonteCam (celular)\" nas cenas.";
+	} catch (error) {
+		empty.hidden = false;
+		empty.textContent = "Sem resposta do plugin. O OBS está aberto?";
+	}
+	setTimeout(refresh, 700);
+}
+refresh();
+</script>
+</body>
+</html>

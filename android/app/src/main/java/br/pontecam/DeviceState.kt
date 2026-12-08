@@ -27,7 +27,6 @@ data class DeviceState(
         .put("carregando", charging)
         .put("temperatura", temperature.toDouble())
         .put("aquecendo", heating)
-        .toString()
 
     companion object {
         private const val HOT_CELSIUS = 43f

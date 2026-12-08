@@ -15,6 +15,7 @@ class DirectSender(
     private val requestKeyFrame: () -> Unit,
     private val status: () -> String,
     private val onTally: (Int) -> Unit,
+    private val onCommand: (String) -> Unit,
     private val onState: (connected: Boolean, message: String) -> Unit,
 ) {
     private val queue = LinkedBlockingQueue<ByteArray>()
@@ -22,6 +23,7 @@ class DirectSender(
     @Volatile private var socket: Socket? = null
     @Volatile private var waitingKey = true
     private var worker: Thread? = null
+    @Volatile private var nextStatus = 0L      // quando mandar o próximo estado (System.nanoTime)
 
     @Volatile var sent = 0L
         private set
@@ -45,11 +47,11 @@ class DirectSender(
                         waitingKey = true
                         requestKeyFrame()
                         onState(true, "Conectado ao plugin")
-                        var nextStatus = 0L
+                        nextStatus = 0L
                         while (running) {
                             write(out, VIDEO, queue.take())
                             sent++
-                            // Bateria e temperatura vão de carona, a cada 2 s.
+                            // O estado do aparelho vai de carona, a cada 2 s.
                             if (System.nanoTime() >= nextStatus) {
                                 nextStatus = System.nanoTime() + 2_000_000_000L
                                 write(out, STATUS, status().toByteArray())
@@ -73,7 +75,7 @@ class DirectSender(
         out.flush()
     }
 
-    /** Mensagens do PC: resposta do plugin e tally. Os comandos entram por aqui. */
+    /** Mensagens do PC: resposta do plugin, tally e comandos. */
     private fun listen(s: Socket) {
         thread(name = "recebe-plugin") {
             runCatching {
@@ -84,6 +86,11 @@ class DirectSender(
                     val type = input.readUnsignedByte()
                     val payload = ByteArray(size - 1).also { input.readFully(it) }
                     if (type == WELCOME) AppLog.i("plugin: ${String(payload)}")
+                    if (type == COMMAND && running) {
+                        onCommand(String(payload))
+                        // O painel vê o efeito logo, sem esperar os 2 s.
+                        nextStatus = System.nanoTime() + 200_000_000L
+                    }
                     if (type == TALLY && payload.size == 1 && running) {
                         AppLog.i("tally=${payload[0]}")
                         onTally(payload[0].toInt())
@@ -126,5 +133,6 @@ class DirectSender(
         private const val STATUS = 3
         private const val WELCOME = 0x81
         private const val TALLY = 0x82
+        private const val COMMAND = 0x83
     }
 }

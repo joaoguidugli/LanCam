@@ -37,6 +37,14 @@ data class Link(
     val latencyMs: Int,
 )
 
+/** O que só existe no modo plugin, em que o PC fala de volta: tally e controle remoto. */
+class Remote(
+    val onTally: (Int) -> Unit,
+    /** Os controles atuais, em JSON (ver [toJson]). Chamado fora da thread da tela. */
+    val controls: () -> String,
+    val onCommand: (String) -> Unit,
+)
+
 /**
  * Câmera ligada enquanto a tela está aberta (prévia). Ao entrar no ar, o codificador passa a receber
  * os quadros, sem reabrir a câmera: foco, exposição e branco continuam como estavam.
@@ -90,12 +98,12 @@ class Streamer(
         }
     }
 
-    /** [onTally] só é chamado no modo plugin: o SRT não tem canal de volta. */
-    fun goLive(link: Link, onTally: (Int) -> Unit, onStatus: (String) -> Unit) {
+    /** [remote] só é usado no modo plugin: o SRT não tem canal de volta. */
+    fun goLive(link: Link, remote: Remote, onStatus: (String) -> Unit) {
         handler.post {
             AppLog.i("iniciar envio: $link")
             air?.close()
-            air = OnAir(link, onTally, onStatus)
+            air = OnAir(link, remote, onStatus)
             // Se a câmera ainda está abrindo, o envio começa quando ela terminar.
             startSending()
         }
@@ -399,7 +407,7 @@ class Streamer(
     /** Um período no ar: conexão, relógio e contadores, descartados juntos ao parar. */
     private inner class OnAir(
         private val link: Link,
-        private val onTally: (Int) -> Unit,
+        private val remote: Remote,
         private val onStatus: (String) -> Unit,
     ) : ConnectChecker {
         private val clock = ClockSync(link.host)
@@ -410,6 +418,14 @@ class Streamer(
         private var started = false
         private var frame = 0
         private var firstPtsUs = -1L
+        @Volatile private var delayMs = 0L
+
+        /** Aparelho, atraso no celular e controles, para o painel do OBS. */
+        private fun state() = DeviceState.read(context).json()
+            .put("atraso_ms", delayMs)
+            .put("qualidade", profile.toString())
+            .put("controles", JSONArray(remote.controls()))
+            .toString()
 
         fun start() {
             if (started) return
@@ -418,7 +434,7 @@ class Streamer(
             if (link.pluginMode) {
                 direct = DirectSender(
                     link.host, link.pluginPort, ::hello, ::requestKeyFrame,
-                    { DeviceState.read(context).json() }, onTally,
+                    ::state, remote.onTally, remote.onCommand,
                 ) { ok, message ->
                     connected = ok
                     AppLog.i(message)
@@ -459,6 +475,8 @@ class Streamer(
                 ?: (monotonicAge !in 0..2_000_000 && boottimeAge in 0..2_000_000)
                     .also { sensorClockIsBoottime = it }
             val ageUs = if (boottime) boottimeAge else monotonicAge
+            // Média curta, para o número do painel não pular a cada quadro.
+            delayMs = if (delayMs == 0L) ageUs / 1000 else (delayMs * 7 + ageUs / 1000) / 8
             val captureMono = ClockSync.nowUs() - ageUs
             val captureUtc = System.currentTimeMillis() * 1000 - ageUs
             val sync = clock.estimate

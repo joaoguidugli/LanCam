@@ -49,6 +49,10 @@ if (-not (Test-Path "$dev\obs.lib")) {
 # obsconfig.h é gerado pela compilação completa do OBS; para um plugin bastam estes valores.
 Set-Content "$build\obsconfig.h" @('#pragma once', '#define OBS_RELEASE_CANDIDATE 0', '#define OBS_BETA 0') -Encoding ASCII
 
+# A página do painel vai dentro da DLL, como bytes (texto literal teria limite de tamanho).
+$page = [IO.File]::ReadAllBytes("$PSScriptRoot\painel.html")
+Set-Content "$build\painel_html.h" @('#pragma once', 'static const unsigned char PANEL_HTML[] = {', ($page -join ','), '};') -Encoding ASCII
+
 cl /nologo /LD /O2 /EHsc /std:c++17 /MD /utf-8 /DNOMINMAX `
     /I "$build" /I "$dev\obs-studio\libobs"/I "$dev\obs-studio\deps\w32-pthreads" /I "$dev\deps\include" `
     "$PSScriptRoot\pontecam.cpp" /Fo"$build\\" /Fe"$build\pontecam.dll" `

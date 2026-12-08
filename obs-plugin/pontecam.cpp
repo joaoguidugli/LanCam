@@ -1,6 +1,6 @@
 // Fonte "PonteCam" para o OBS: recebe o celular por TCP, decodifica HEVC ou H.264 por hardware com
 // baixo atraso, mostra sem fila e (opcionalmente) ajusta o atraso de uma fonte de áudio.
-// Avisa o celular do tally e mostra a bateria e a temperatura dele.
+// Avisa o celular do tally e serve o painel das câmeras (estado e controle remoto).
 // Protocolos: docs/protocolo-video.md e docs/protocolo-tempo.md.
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -25,6 +25,8 @@ extern "C" {
 #include <thread>
 #include <vector>
 
+#include "servidor_painel.h"
+
 OBS_DECLARE_MODULE()
 
 #define LOG(level, ...) blog(level, "[PonteCam] " __VA_ARGS__)
@@ -41,6 +43,7 @@ constexpr uint8_t MSG_VIDEO = 2;
 constexpr uint8_t MSG_STATUS = 3;
 constexpr uint8_t MSG_WELCOME = 0x81;
 constexpr uint8_t MSG_TALLY = 0x82;
+constexpr uint8_t MSG_COMMAND = 0x83;
 constexpr int TALLY_OFF = 0;
 constexpr int TALLY_PREVIEW = 1;
 constexpr int TALLY_PROGRAM = 2;
@@ -59,6 +62,11 @@ struct PonteCam {
 	int64_t trimMs = 0;
 	std::string phoneState; // bateria e temperatura, em texto; vazio sem celular
 	bool heating = false;
+	// Para o painel: o JSON que o celular mandou e os comandos esperando envio.
+	std::string hello;
+	std::string status;
+	std::vector<std::string> commands;
+	std::atomic<int> delayMs{-1}; // da captura até o OBS
 
 	std::atomic<int> tally{TALLY_OFF};
 	float sinceTallyCheck = 0;
@@ -72,6 +80,11 @@ struct PonteCam {
 	std::vector<int64_t> delays;
 	uint64_t lastReport = 0;
 };
+
+// Todas as fontes abertas, para o painel. Ordem das travas: esta antes da settingsLock.
+std::mutex registryLock;
+std::vector<PonteCam *> registry;
+PanelServer panel;
 
 uint64_t unixMicros()
 {
@@ -227,6 +240,7 @@ void report(PonteCam *cam, uint64_t captured, const AVFrame *decoded)
 	std::sort(cam->delays.begin(), cam->delays.end());
 	int64_t median = cam->delays[cam->delays.size() / 2];
 	cam->delays.clear();
+	cam->delayMs = int((median + 500) / 1000);
 
 	char timecode[AV_TIMECODE_STR_SIZE] = "--:--:--:--";
 	const AVFrameSideData *side = av_frame_get_side_data(decoded, AV_FRAME_DATA_S12M_TIMECODE);
@@ -342,6 +356,7 @@ bool handshake(PonteCam *cam, std::vector<uint8_t> &data)
 	}
 	if (!readMessage(cam->client, type, data, size) || type != MSG_HELLO)
 		return false;
+	std::string text = reinterpret_cast<const char *>(data.data());
 
 	obs_data_t *hello = obs_data_create_from_json(reinterpret_cast<const char *>(data.data()));
 	if (!hello)
@@ -357,6 +372,10 @@ bool handshake(PonteCam *cam, std::vector<uint8_t> &data)
 		return false;
 	}
 	sendMessage(cam->client, MSG_WELCOME, "{\"protocolo\":2}");
+	{
+		std::lock_guard<std::mutex> guard(cam->settingsLock);
+		cam->hello = text;
+	}
 	return openDecoder(cam, codec == "hevc" ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
 }
 
@@ -380,6 +399,7 @@ void phoneStatus(PonteCam *cam, const std::vector<uint8_t> &data)
 		LOG(heating ? LOG_WARNING : LOG_INFO, "celular %s: %s", heating ? "aquecendo" : "esfriou", text);
 	cam->heating = heating;
 	cam->phoneState = text;
+	cam->status = reinterpret_cast<const char *>(data.data());
 }
 
 void videoLoop(PonteCam *cam)
@@ -402,6 +422,13 @@ void videoLoop(PonteCam *cam)
 				else if (type == MSG_STATUS)
 					phoneStatus(cam, data);
 				// Só esta thread escreve no soquete; os quadros chegam 30 vezes por segundo.
+				std::vector<std::string> commands;
+				{
+					std::lock_guard<std::mutex> guard(cam->settingsLock);
+					commands.swap(cam->commands);
+				}
+				for (const std::string &command : commands)
+					sendMessage(cam->client, MSG_COMMAND, command);
 				int tally = cam->tally;
 				if (tally != sentTally) {
 					sentTally = tally;
@@ -416,7 +443,11 @@ void videoLoop(PonteCam *cam)
 			std::lock_guard<std::mutex> guard(cam->settingsLock);
 			cam->phoneState.clear();
 			cam->heating = false;
+			cam->hello.clear();
+			cam->status.clear();
+			cam->commands.clear();
 		}
+		cam->delayMs = -1;
 		closeDecoder(cam);
 		closeAtomic(cam->client);
 		obs_source_output_video(cam->source, nullptr);
@@ -509,6 +540,62 @@ void stopVideo(PonteCam *cam)
 	cam->videoThread.join();
 }
 
+std::string jsonText(const char *text)
+{
+	std::string out = "\"";
+	for (const char *p = text; *p; p++) {
+		unsigned char c = static_cast<unsigned char>(*p);
+		if (c == '"' || c == '\\') {
+			out += '\\';
+			out += *p;
+		} else if (c < 0x20) {
+			out += ' ';
+		} else {
+			out += *p;
+		}
+	}
+	return out + "\"";
+}
+
+// O que o painel pede a cada instante.
+std::string camerasJson()
+{
+	std::lock_guard<std::mutex> list(registryLock);
+	std::string out = "[";
+	for (PonteCam *cam : registry) {
+		std::lock_guard<std::mutex> guard(cam->settingsLock);
+		if (out.size() > 1)
+			out += ',';
+		// apresentacao e estado já foram validados como JSON ao chegar.
+		out += "{\"nome\":" + jsonText(obs_source_get_name(cam->source)) +
+		       ",\"camera\":" + std::to_string(cam->port - VIDEO_PORT + 1) +
+		       ",\"conectado\":" + (cam->hello.empty() ? "false" : "true") +
+		       ",\"atraso_ms\":" + std::to_string(cam->delayMs.load()) +
+		       ",\"tally\":" + std::to_string(cam->tally.load()) +
+		       ",\"apresentacao\":" + (cam->hello.empty() ? std::string("null") : cam->hello) +
+		       ",\"estado\":" + (cam->status.empty() ? std::string("null") : cam->status) + "}";
+	}
+	return out + "]";
+}
+
+// Comando do painel para o celular conectado na câmera N; a thread de vídeo o envia.
+bool queueCommand(int number, const std::string &command)
+{
+	obs_data_t *valid = obs_data_create_from_json(command.c_str());
+	if (!valid)
+		return false;
+	obs_data_release(valid);
+	std::lock_guard<std::mutex> list(registryLock);
+	for (PonteCam *cam : registry) {
+		std::lock_guard<std::mutex> guard(cam->settingsLock);
+		if (cam->port - VIDEO_PORT + 1 != number || cam->hello.empty() || cam->commands.size() >= 32)
+			continue;
+		cam->commands.push_back(command);
+		return true;
+	}
+	return false;
+}
+
 void update(void *data, obs_data_t *settings)
 {
 	auto *cam = static_cast<PonteCam *>(data);
@@ -519,7 +606,10 @@ void update(void *data, obs_data_t *settings)
 	}
 	if (portFor(settings) != cam->port) {
 		stopVideo(cam);
-		cam->port = portFor(settings);
+		{
+			std::lock_guard<std::mutex> guard(cam->settingsLock);
+			cam->port = portFor(settings);
+		}
 		startVideo(cam);
 	}
 }
@@ -533,12 +623,20 @@ void *create(obs_data_t *settings, obs_source_t *source)
 	clockAcquire();
 	startVideo(cam);
 	update(cam, settings);
+	{
+		std::lock_guard<std::mutex> list(registryLock);
+		registry.push_back(cam);
+	}
 	return cam;
 }
 
 void destroy(void *data)
 {
 	auto *cam = static_cast<PonteCam *>(data);
+	{
+		std::lock_guard<std::mutex> list(registryLock);
+		registry.erase(std::remove(registry.begin(), registry.end(), cam), registry.end());
+	}
 	stopVideo(cam);
 	clockRelease();
 	delete cam;
@@ -605,10 +703,18 @@ bool obs_module_load(void)
 	info.get_defaults = [](obs_data_t *settings) { obs_data_set_default_int(settings, "camera", 1); };
 	info.icon_type = OBS_ICON_TYPE_CAMERA;
 	obs_register_source(&info);
+
+	panel.cameras = camerasJson;
+	panel.command = queueCommand;
+	if (panel.start())
+		LOG(LOG_INFO, "painel das câmeras em http://127.0.0.1:%u", PanelServer::PORT);
+	else
+		LOG(LOG_WARNING, "painel indisponível: porta %u ocupada", PanelServer::PORT);
 	return true;
 }
 
 void obs_module_unload(void)
 {
+	panel.stop();
 	WSACleanup();
 }

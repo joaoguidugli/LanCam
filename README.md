@@ -25,7 +25,14 @@ Resultados em `docs/medicoes.md`; timecode em `docs/protocolo-tempo.md`.
 na prévia do Modo Estúdio. A fonte continua conectada fora do ar.
 
 **Bateria e temperatura:** no alto da tela do celular (âmbar quando aquece ou a bateria acaba) e, no
-PC, nas Propriedades da fonte e no log do OBS. Tally e estado no PC existem só no modo Plugin OBS.
+PC, no painel, nas Propriedades da fonte e no log do OBS. Tally e estado no PC existem só no modo
+Plugin OBS.
+
+**Painel das câmeras no OBS:** menu **Painéis** (Docks) → **Painéis de navegador personalizados**;
+nome `PonteCam`, endereço `http://127.0.0.1:9020`. Mostra uma ficha por fonte: tally, atraso no
+celular e até o OBS, bateria, temperatura e qualidade. Em **Controles** dá para mudar de longe lente,
+exposição, branco, foco, estabilização, lanterna e tela preta. Iniciar e Parar continuam só no
+celular.
 
 Protocolo em `docs/protocolo-video.md`.
 
@@ -117,7 +124,7 @@ Atraso constante se compensa no áudio do OBS, para manter a boca sincronizada.
 ## Arquitetura
 
 - `android/`: app em Kotlin (Camera2 + MediaCodec em modo de baixa latência).
-- `obs-plugin/`: receptor próprio para o OBS (fase 3).
+- `obs-plugin/`: fonte do OBS e painel das câmeras.
 - `docs/`: medições e decisões.
 
 ## Fases

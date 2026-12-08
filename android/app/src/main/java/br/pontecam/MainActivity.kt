@@ -38,6 +38,7 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
 
 class MainActivity : Activity(), SurfaceHolder.Callback {
 
@@ -70,6 +71,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var surfaceReady = false
     private var streamer: Streamer? = null     // câmera aberta (prévia e envio)
     private var live = false
+    @Volatile private var publishedControls = "[]"
 
     // O que o aparelho oferece e o que está escolhido.
     private var profiles = emptyList<Profile>()
@@ -140,9 +142,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         rightBar = column(startButton, imageButton, settingsButton)
 
         imagePanel = ImagePanel(this, image) {
-            image.save(prefs)
-            if (image.manualFocus) framing.focus = null
-            streamer?.updateImage()
+            applyImageChange()
         }.apply { visibility = View.GONE }
         settingsPanel = buildSettings().apply { visibility = View.GONE }
         blackout = buildBlackout()
@@ -165,6 +165,48 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             addView(settingsPanel, place(panelWidth, -1, Gravity.END, right = bar))
             addView(blackout, FrameLayout.LayoutParams(-1, -1))
             addView(tally, FrameLayout.LayoutParams(-1, -1)) // por cima até da tela preta
+        }
+    }
+
+    private fun applyImageChange() {
+        image.save(prefs)
+        if (image.manualFocus) framing.focus = null
+        streamer?.updateImage()
+        publishControls()
+    }
+
+    /** Os controles do celular e os do painel do OBS são esta mesma lista. */
+    private fun controls(): List<Control> {
+        val current = profile ?: return emptyList()
+        val caps = currentCaps() ?: return emptyList()
+        return buildList {
+            add(Control.Section("Câmera"))
+            if (lenses.size > 1) {
+                add(Control.Choice("lens", "Lente", lenses.mapIndexed { index, it -> it.label to index },
+                    lenses.indexOf(lens)) { selectLens(lenses[it]) })
+            }
+            add(Control.Toggle("blackout", "Tela preta no celular", blackout.visibility == View.VISIBLE, ::setBlackout))
+            addAll(imageControls(image, caps, current.fps))
+        }
+    }
+
+    /** Cópia em texto, feita na thread da tela, para o envio ler quando quiser. */
+    private fun publishControls() {
+        publishedControls = controls().toJson().toString()
+    }
+
+    /** Comando vindo do painel do OBS. */
+    private fun remoteCommand(text: String) {
+        val command = runCatching { JSONObject(text) }.getOrNull() ?: return
+        AppLog.i("comando do PC: $text")
+        val changed = controls().applyCommand(command)
+        if (!changed) return AppLog.w("comando recusado: $text")
+        // Lente e tela preta já se resolvem sozinhas; o resto é imagem.
+        if (command.optString("id") !in listOf("lens", "blackout")) {
+            applyImageChange()
+            showControls()
+        } else {
+            publishControls()
         }
     }
 
@@ -311,6 +353,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             screenBrightness = if (on) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         }
         if (on) showBlackoutHint()
+        publishControls()
     }
 
     private fun togglePanel(panel: View) {
@@ -469,6 +512,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             lens = chosen
             streamer?.setZoom(chosen)
             showLenses()
+            publishControls()
         } else {
             reopenAfter {
                 lens = chosen
@@ -484,6 +528,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val current = profile ?: return
         val caps = currentCaps() ?: return
         imagePanel.show(caps, current.fps)
+        publishControls()
     }
 
     private fun showIdle() {
@@ -637,8 +682,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         // Avisos de um envio já encerrado não podem sobrescrever o estado atual.
         val session = ++sessions
         live = true
-        val onTally = { state: Int -> runOnUiThread { if (session == sessions) showTally(state) } }
-        current.goLive(link, onTally) { message ->
+        val remote = Remote(
+            onTally = { state -> runOnUiThread { if (session == sessions) showTally(state) } },
+            controls = { publishedControls },
+            onCommand = { command -> runOnUiThread { if (session == sessions) remoteCommand(command) } },
+        )
+        publishControls()
+        current.goLive(link, remote) { message ->
             runOnUiThread {
                 if (session == sessions && SystemClock.uptimeMillis() >= noteUntil) showStatus(message)
             }
