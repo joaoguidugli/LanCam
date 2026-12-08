@@ -1,0 +1,423 @@
+// Fonte "PonteCam" para o OBS: recebe o G86 por TCP, decodifica HEVC por hardware com baixo
+// atraso, mostra sem fila e (opcionalmente) ajusta o atraso de uma fonte de áudio.
+// Protocolos: docs/protocolo-video.md e docs/protocolo-tempo.md.
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+
+#include <obs-module.h>
+#include <util/platform.h>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavutil/hwcontext.h>
+#include <libavutil/timecode.h>
+}
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+OBS_DECLARE_MODULE()
+
+#define LOG(level, ...) blog(level, "[PonteCam] " __VA_ARGS__)
+
+namespace {
+
+constexpr uint16_t VIDEO_PORT = 9002;
+constexpr uint16_t CLOCK_PORT = 9001;
+constexpr uint32_t MAX_FRAME = 8 * 1024 * 1024;
+const char UUID[] = "PonteCam-tempo-1";
+
+struct PonteCam {
+	obs_source_t *source = nullptr;
+	std::atomic<bool> running{true};
+	std::atomic<SOCKET> listener{INVALID_SOCKET};
+	std::atomic<SOCKET> client{INVALID_SOCKET};
+	std::thread videoThread;
+	uint16_t port = VIDEO_PORT;
+
+	std::mutex settingsLock;
+	std::string audioName;
+	int64_t trimMs = 0;
+
+	AVCodecContext *codec = nullptr;
+	AVBufferRef *device = nullptr;
+	AVFrame *frame = nullptr;
+	AVFrame *copy = nullptr;
+	AVPacket *packet = nullptr;
+
+	std::vector<int64_t> delays;
+	uint64_t lastReport = 0;
+};
+
+uint64_t unixMicros()
+{
+	FILETIME ft;
+	GetSystemTimePreciseAsFileTime(&ft);
+	uint64_t ticks = (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+	return (ticks - 116444736000000000ULL) / 10;
+}
+
+uint64_t readBigEndian(const uint8_t *p, int bytes)
+{
+	uint64_t value = 0;
+	for (int i = 0; i < bytes; i++)
+		value = (value << 8) | p[i];
+	return value;
+}
+
+SOCKET openSocket(int type, uint16_t port)
+{
+	SOCKET s = socket(AF_INET, type, 0);
+	if (s == INVALID_SOCKET)
+		return s;
+	sockaddr_in address{};
+	address.sin_family = AF_INET;
+	address.sin_port = htons(port);
+	address.sin_addr.s_addr = INADDR_ANY;
+	if (bind(s, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) {
+		LOG(LOG_ERROR, "porta %u ocupada (feche o receptor.py ou outra fonte)", port);
+		closesocket(s);
+		return INVALID_SOCKET;
+	}
+	return s;
+}
+
+void closeAtomic(std::atomic<SOCKET> &holder)
+{
+	SOCKET s = holder.exchange(INVALID_SOCKET);
+	if (s != INVALID_SOCKET)
+		closesocket(s);
+}
+
+// Um só respondedor de relógio para todas as fontes; vive enquanto houver alguma.
+struct ClockServer {
+	std::mutex lock;
+	std::atomic<SOCKET> socket{INVALID_SOCKET};
+	std::thread thread;
+	int users = 0;
+} clockServer;
+
+void clockLoop()
+{
+	SOCKET s;
+	while ((s = clockServer.socket) != INVALID_SOCKET) {
+		char query[64];
+		sockaddr_in from{};
+		int fromSize = sizeof(from);
+		int size = recvfrom(s, query, sizeof(query), 0, reinterpret_cast<sockaddr *>(&from), &fromSize);
+		if (size != 12 || memcmp(query, "PCTQ", 4) != 0)
+			continue;
+		uint8_t reply[20];
+		memcpy(reply, "PCTR", 4);
+		memcpy(reply + 4, query + 4, 8);
+		uint64_t now = unixMicros();
+		for (int i = 0; i < 8; i++)
+			reply[12 + i] = uint8_t(now >> (56 - 8 * i));
+		sendto(s, reinterpret_cast<char *>(reply), sizeof(reply), 0, reinterpret_cast<sockaddr *>(&from), fromSize);
+	}
+}
+
+void clockAcquire()
+{
+	std::lock_guard<std::mutex> guard(clockServer.lock);
+	if (clockServer.users++ == 0) {
+		clockServer.socket = openSocket(SOCK_DGRAM, CLOCK_PORT);
+		clockServer.thread = std::thread(clockLoop);
+	}
+}
+
+void clockRelease()
+{
+	std::lock_guard<std::mutex> guard(clockServer.lock);
+	if (--clockServer.users == 0) {
+		closeAtomic(clockServer.socket);
+		clockServer.thread.join();
+	}
+}
+
+AVPixelFormat chooseFormat(AVCodecContext *, const AVPixelFormat *formats)
+{
+	for (const AVPixelFormat *f = formats; *f != AV_PIX_FMT_NONE; f++)
+		if (*f == AV_PIX_FMT_D3D11)
+			return *f;
+	LOG(LOG_WARNING, "sem decodificação por hardware; 4K30 por software não acompanha");
+	return formats[0];
+}
+
+bool openDecoder(PonteCam *cam)
+{
+	const AVCodec *hevc = avcodec_find_decoder(AV_CODEC_ID_HEVC);
+	if (!hevc)
+		return false;
+	cam->codec = avcodec_alloc_context3(hevc);
+	cam->codec->flags |= AV_CODEC_FLAG_LOW_DELAY;
+	cam->codec->thread_count = 1;
+	if (av_hwdevice_ctx_create(&cam->device, AV_HWDEVICE_TYPE_D3D11VA, nullptr, nullptr, 0) == 0) {
+		cam->codec->hw_device_ctx = av_buffer_ref(cam->device);
+		cam->codec->get_format = chooseFormat;
+	}
+	cam->frame = av_frame_alloc();
+	cam->copy = av_frame_alloc();
+	cam->packet = av_packet_alloc();
+	return avcodec_open2(cam->codec, hevc, nullptr) == 0;
+}
+
+void closeDecoder(PonteCam *cam)
+{
+	av_packet_free(&cam->packet);
+	av_frame_free(&cam->frame);
+	av_frame_free(&cam->copy);
+	avcodec_free_context(&cam->codec);
+	av_buffer_unref(&cam->device);
+}
+
+// Hora de captura no relógio do PC, lida do SEI; 0 se não houver.
+uint64_t captureTime(const uint8_t *data, size_t size)
+{
+	const uint8_t *end = data + std::min<size_t>(size, 512);
+	const uint8_t *found = std::search(data, end, UUID, UUID + 16);
+	if (found == end)
+		return 0;
+	uint8_t fields[36];
+	size_t n = 0;
+	int zeros = 0;
+	for (const uint8_t *p = found + 16; p < data + size && n < sizeof(fields); p++) {
+		if (zeros >= 2 && *p == 3) { // prevenção de emulação
+			zeros = 0;
+			continue;
+		}
+		zeros = *p == 0 ? zeros + 1 : 0;
+		fields[n++] = *p;
+	}
+	return n < 28 ? 0 : readBigEndian(fields + 20, 8);
+}
+
+void report(PonteCam *cam, uint64_t captured, const AVFrame *decoded)
+{
+	uint64_t now = unixMicros();
+	if (captured && now > captured)
+		cam->delays.push_back(int64_t(now - captured));
+	if (now - cam->lastReport < 2000000 || cam->delays.empty())
+		return;
+	cam->lastReport = now;
+	std::sort(cam->delays.begin(), cam->delays.end());
+	int64_t median = cam->delays[cam->delays.size() / 2];
+	cam->delays.clear();
+
+	char timecode[AV_TIMECODE_STR_SIZE] = "--:--:--:--";
+	const AVFrameSideData *side = av_frame_get_side_data(decoded, AV_FRAME_DATA_S12M_TIMECODE);
+	if (side)
+		av_timecode_make_smpte_tc_string(timecode, reinterpret_cast<const uint32_t *>(side->data)[1], 1);
+	LOG(LOG_INFO, "atraso até o OBS %.1f ms, TC %s", median / 1000.0, timecode);
+
+	std::string name;
+	int64_t trim;
+	{
+		std::lock_guard<std::mutex> guard(cam->settingsLock);
+		name = cam->audioName;
+		trim = cam->trimMs;
+	}
+	if (name.empty())
+		return;
+	obs_source_t *audio = obs_get_source_by_name(name.c_str());
+	if (!audio)
+		return;
+	// O vídeo ainda espera, em média, um quadro do OBS até ser composto.
+	int64_t target = median * 1000 + int64_t(obs_get_frame_interval_ns()) + trim * 1000000;
+	target = std::max<int64_t>(target, 0);
+	if (std::llabs(obs_source_get_sync_offset(audio) - target) > 5000000) {
+		obs_source_set_sync_offset(audio, target);
+		LOG(LOG_INFO, "áudio \"%s\" atrasado em %.0f ms", name.c_str(), target / 1e6);
+	}
+	obs_source_release(audio);
+}
+
+void decode(PonteCam *cam, std::vector<uint8_t> &data, uint32_t size)
+{
+	cam->packet->data = data.data();
+	cam->packet->size = int(size);
+	if (avcodec_send_packet(cam->codec, cam->packet) < 0)
+		return;
+	uint64_t captured = captureTime(data.data(), size);
+	while (avcodec_receive_frame(cam->codec, cam->frame) == 0) {
+		AVFrame *image = cam->frame;
+		if (image->format == AV_PIX_FMT_D3D11) {
+			av_frame_unref(cam->copy);
+			if (av_hwframe_transfer_data(cam->copy, cam->frame, 0) < 0)
+				continue;
+			image = cam->copy;
+		}
+		obs_source_frame out{};
+		out.width = uint32_t(cam->frame->width);
+		out.height = uint32_t(cam->frame->height);
+		out.timestamp = os_gettime_ns();
+		if (image->format == AV_PIX_FMT_NV12)
+			out.format = VIDEO_FORMAT_NV12;
+		else if (image->format == AV_PIX_FMT_YUV420P)
+			out.format = VIDEO_FORMAT_I420;
+		else
+			continue;
+		for (int i = 0; i < 3 && image->data[i]; i++) {
+			out.data[i] = image->data[i];
+			out.linesize[i] = uint32_t(image->linesize[i]);
+		}
+		video_format_get_parameters_for_format(VIDEO_CS_709, VIDEO_RANGE_PARTIAL, out.format, out.color_matrix,
+						       out.color_range_min, out.color_range_max);
+		obs_source_output_video(cam->source, &out);
+		report(cam, captured, cam->frame);
+	}
+}
+
+bool readAll(SOCKET s, uint8_t *buffer, uint32_t size)
+{
+	uint32_t done = 0;
+	while (done < size) {
+		int got = recv(s, reinterpret_cast<char *>(buffer + done), int(size - done), 0);
+		if (got <= 0)
+			return false;
+		done += uint32_t(got);
+	}
+	return true;
+}
+
+void videoLoop(PonteCam *cam)
+{
+	cam->listener = openSocket(SOCK_STREAM, cam->port);
+	if (cam->listener == INVALID_SOCKET || listen(cam->listener, 1) != 0)
+		return;
+	std::vector<uint8_t> data;
+	while (cam->running) {
+		cam->client = accept(cam->listener, nullptr, nullptr);
+		if (cam->client == INVALID_SOCKET)
+			continue;
+		uint8_t header[4];
+		if (readAll(cam->client, header, 4) && memcmp(header, "PCV1", 4) == 0 && openDecoder(cam)) {
+			LOG(LOG_INFO, "celular conectado");
+			while (cam->running && readAll(cam->client, header, 4)) {
+				uint32_t size = uint32_t(readBigEndian(header, 4));
+				if (size == 0 || size > MAX_FRAME)
+					break;
+				data.assign(size + AV_INPUT_BUFFER_PADDING_SIZE, 0);
+				if (!readAll(cam->client, data.data(), size))
+					break;
+				decode(cam, data, size);
+			}
+			LOG(LOG_INFO, "celular desconectado");
+		}
+		closeDecoder(cam);
+		closeAtomic(cam->client);
+		obs_source_output_video(cam->source, nullptr);
+	}
+}
+
+// "Câmera nº" N no app usa a porta 9001 + N.
+uint16_t portFor(obs_data_t *settings)
+{
+	return uint16_t(VIDEO_PORT - 1 + std::clamp<long long>(obs_data_get_int(settings, "camera"), 1, 8));
+}
+
+void startVideo(PonteCam *cam)
+{
+	cam->running = true;
+	cam->videoThread = std::thread(videoLoop, cam);
+}
+
+void stopVideo(PonteCam *cam)
+{
+	cam->running = false;
+	closeAtomic(cam->listener);
+	closeAtomic(cam->client);
+	cam->videoThread.join();
+}
+
+void update(void *data, obs_data_t *settings)
+{
+	auto *cam = static_cast<PonteCam *>(data);
+	{
+		std::lock_guard<std::mutex> guard(cam->settingsLock);
+		cam->audioName = obs_data_get_string(settings, "audio");
+		cam->trimMs = obs_data_get_int(settings, "trim");
+	}
+	if (portFor(settings) != cam->port) {
+		stopVideo(cam);
+		cam->port = portFor(settings);
+		startVideo(cam);
+	}
+}
+
+void *create(obs_data_t *settings, obs_source_t *source)
+{
+	auto *cam = new PonteCam();
+	cam->source = source;
+	cam->port = portFor(settings);
+	obs_source_set_async_unbuffered(source, true);
+	clockAcquire();
+	startVideo(cam);
+	update(cam, settings);
+	return cam;
+}
+
+void destroy(void *data)
+{
+	auto *cam = static_cast<PonteCam *>(data);
+	stopVideo(cam);
+	clockRelease();
+	delete cam;
+}
+
+bool addAudioSource(void *list, obs_source_t *source)
+{
+	if (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) {
+		const char *name = obs_source_get_name(source);
+		obs_property_list_add_string(static_cast<obs_property_t *>(list), name, name);
+	}
+	return true;
+}
+
+obs_properties_t *properties(void *)
+{
+	obs_properties_t *props = obs_properties_create();
+	obs_properties_add_int(props, "camera", "Câmera nº (igual à do app)", 1, 8, 1);
+	obs_property_t *list = obs_properties_add_list(props, "audio", "Sincronizar o áudio de", OBS_COMBO_TYPE_LIST,
+						       OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(list, "(nenhum)", "");
+	obs_enum_sources(addAudioSource, list);
+	obs_properties_add_int(props, "trim", "Ajuste fino do áudio (ms)", -500, 500, 1);
+	obs_properties_add_text(props, "help", "No app: marque \"Plugin OBS\" e toque em Iniciar. Câmera N usa a porta 9001+N.",
+				OBS_TEXT_INFO);
+	return props;
+}
+
+} // namespace
+
+bool obs_module_load(void)
+{
+	WSADATA wsa;
+	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+		return false;
+	static obs_source_info info{};
+	info.id = "pontecam_source";
+	info.type = OBS_SOURCE_TYPE_INPUT;
+	info.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_DO_NOT_DUPLICATE;
+	info.get_name = [](void *) { return "PonteCam (celular)"; };
+	info.create = create;
+	info.destroy = destroy;
+	info.update = update;
+	info.get_properties = properties;
+	info.get_defaults = [](obs_data_t *settings) { obs_data_set_default_int(settings, "camera", 1); };
+	info.icon_type = OBS_ICON_TYPE_CAMERA;
+	obs_register_source(&info);
+	return true;
+}
+
+void obs_module_unload(void)
+{
+	WSACleanup();
+}

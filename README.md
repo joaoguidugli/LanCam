@@ -1,0 +1,94 @@
+# PonteCam
+
+Usar o Moto G86 como câmera do OBS, com app próprio, sem anuidade e com o menor atraso possível.
+(Nome provisório.)
+
+## Como usar (versão 0.1)
+
+1. Compilar e instalar: `powershell -ExecutionPolicy Bypass -File tools\compilar.ps1`
+2. No PC, responder a hora (para o timecode seguir o relógio do PC):
+   `python tools\receptor.py --so-relogio`
+3. No OBS, adicionar uma Fonte de mídia, desmarcar "Arquivo local", entrada
+   `srt://0.0.0.0:9000?mode=listener&latency=40000`, formato `mpegts`.
+4. No app, informar o IP do PC e tocar em Iniciar.
+
+Resultados em `docs/medicoes.md`; timecode em `docs/protocolo-tempo.md`.
+
+### Com o plugin (recomendado: cerca de 136 ms até o OBS)
+
+1. Instalar o Visual Studio Build Tools com a carga de trabalho C++.
+2. Com o OBS fechado: `powershell -ExecutionPolicy Bypass -File obs-plugin\compilar.ps1`
+3. No OBS, adicionar a fonte **PonteCam (celular)**. Não rodar o `receptor.py` junto.
+4. No app, marcar **Plugin OBS** e tocar em Iniciar.
+
+Protocolo em `docs/protocolo-video.md`.
+
+**Vários celulares:** cada um recebe um número no campo "Câmera nº" do app, e no OBS há uma fonte
+PonteCam por celular com o mesmo número (porta 9001 + número). O celular é quem procura o PC, então
+o plugin não precisa do IP dele. Testado com um celular só.
+
+**Controles de imagem:** botão "Imagem" no app. Opções por avaliar em `docs/ideias-moblin.md`.
+
+## Requisitos
+
+- 3840x2160 a 30 fps, HEVC por hardware.
+- Cabo de rede (hub USB-C com Ethernet e energia) ou Wi-Fi 5 GHz.
+- Bitrate ajustável: começar em 40 Mbps no cabo e 25-35 no Wi-Fi.
+- Menor latência possível.
+
+## Latência
+
+O pedido inicial foi 20-40 ms. Da lente até o OBS isso não deve ser possível a 30 fps:
+um quadro sozinho já dura 33 ms. Estimativas, ainda **não medidas** no G86:
+
+| Etapa | Estimativa |
+|---|---|
+| Sensor e processamento da câmera | 40-80 ms |
+| Codificação HEVC | 15-35 ms |
+| Rede por cabo | menos de 5 ms |
+| Decodificação no PC | 5-15 ms |
+| Composição e tela do OBS | 17-50 ms |
+
+Metas: **máxima qualidade e mínimo atraso**, sem teto fixo. Os números abaixo são o primeiro
+marco, não o ponto de parada.
+
+- Atraso: reduzir etapa por etapa, medindo cada mudança. Primeiro marco: até 50 ms do
+  codificador ao PC e menos de 120 ms da lente à tela.
+- Qualidade: o maior bitrate que o G86 sustentar sem perder quadros nem reduzir o desempenho
+  por calor. O codificador do G86 é só 8 bits (ver `docs/g86-capacidades.md`).
+- Modo adotado: **4K30**. O atraso é reduzido dentro dele; 1080p60 fica como opção futura.
+
+Atraso constante se compensa no áudio do OBS, para manter a boca sincronizada.
+
+> **Prioridade para reduzir o atraso:** os próximos ajustes têm de atacar a **câmera e o
+> codificador**, não só a rede. Linha de base da versão 0.1: 93 ms da exposição ao quadro
+> codificado e 116 ms dali até chegar ao PC (`docs/medicoes.md`).
+
+> **Regra:** reduzir o atraso **sem mexer na qualidade da imagem** (nada de trocar resolução,
+> bitrate, redução de ruído, nitidez ou exposição para ganhar milissegundos).
+
+## Próximos passos
+
+1. **Feito (0.1):** plugin do OBS (envio direto, decodificação por hardware com baixo atraso,
+   exibição sem fila, timecode no log). A conferir: sincronia automática do áudio.
+2. **Em seguida:** reduzir o tempo da **câmera** (cerca de 89 ms, a maior parcela que sobra),
+   sem mexer na qualidade da imagem.
+
+## Arquitetura
+
+- `android/`: app em Kotlin (Camera2 + MediaCodec em modo de baixa latência).
+- `obs-plugin/`: receptor próprio para o OBS (fase 3).
+- `docs/`: medições e decisões.
+
+## Fases
+
+1. **Validar o aparelho:** resoluções e fps liberados para apps de terceiros (scrcpy).
+2. **Básico:** app envia 4K30 HEVC por SRT para a Fonte de mídia do OBS. Medir o atraso.
+3. **Baixa latência:** transporte UDP próprio e plugin do OBS, sem buffer de reprodução.
+4. **Ajustes:** controles de foco, exposição, balanço de branco, bitrate; aquecimento em gravação longa.
+
+## Ambiente (verificado em 08/12/2026)
+
+- Presentes: Git, Java, OBS Studio, Visual Studio (pasta), FFmpeg.
+- Android Studio e SDK instalados (`%LOCALAPPDATA%\Android\Sdk`: platform 37, build-tools 36.0.0).
+- CMake não está no PATH (só na fase 3).
