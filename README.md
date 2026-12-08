@@ -21,7 +21,21 @@ Resultados em `docs/medicoes.md`; timecode em `docs/protocolo-tempo.md`.
 3. No OBS, adicionar a fonte **PonteCam (celular)**. Não rodar o `receptor.py` junto.
 4. No app, em Ajustes, escolher **Plugin OBS** no seletor de envio e tocar em Iniciar.
 
+**Tally:** borda no celular, **vermelha** quando a fonte está no programa e **verde** quando está só
+na prévia do Modo Estúdio. A fonte continua conectada fora do ar.
+
+**Bateria e temperatura:** no alto da tela do celular (âmbar quando aquece ou a bateria acaba) e, no
+PC, nas Propriedades da fonte e no log do OBS. Tally e estado no PC existem só no modo Plugin OBS.
+
 Protocolo em `docs/protocolo-video.md`.
+
+## Problemas em outros celulares
+
+Em **Ajustes**, ligar **Registro de problemas**, repetir o que deu errado e tocar em
+**Compartilhar registro**. O arquivo (também salvo em `Download/PonteCam`) leva o diagnóstico do
+aparelho, os eventos e os erros; não tem imagem nem áudio, mas tem o IP do PC. Se o app fechar
+sozinho, na abertura seguinte ele salva um `pontecam-falha-….txt` na mesma pasta, mesmo com o
+registro desligado.
 
 **Vários celulares:** cada um recebe um número no campo "Câmera nº" do app, e no OBS há uma fonte
 PonteCam por celular com o mesmo número (porta 9001 + número). O celular é quem procura o PC, então

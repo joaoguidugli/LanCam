@@ -13,10 +13,13 @@ object Ui {
     const val BUTTON = 0x99202226.toInt()
     const val SELECTED = 0xFFE8E9EC.toInt()
     const val MUTED = 0xFFA7AAB2.toInt()
+    const val HINT = 0xFF6B6E75.toInt()
     private const val TRACK = 0xFF2A2C31.toInt()
 
     // Vermelho e verde ficam reservados para o tally.
     const val WARNING = 0xFFFFB300.toInt()
+    const val TALLY_PROGRAM = 0xFFE5332A.toInt()
+    const val TALLY_PREVIEW = 0xFF22C55E.toInt()
 
     fun dp(context: Context, value: Int) = (value * context.resources.displayMetrics.density).toInt()
 

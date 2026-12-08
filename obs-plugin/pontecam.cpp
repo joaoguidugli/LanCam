@@ -1,5 +1,6 @@
 // Fonte "PonteCam" para o OBS: recebe o celular por TCP, decodifica HEVC ou H.264 por hardware com
 // baixo atraso, mostra sem fila e (opcionalmente) ajusta o atraso de uma fonte de áudio.
+// Avisa o celular do tally e mostra a bateria e a temperatura dele.
 // Protocolos: docs/protocolo-video.md e docs/protocolo-tempo.md.
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -17,6 +18,7 @@ extern "C" {
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -36,7 +38,13 @@ const char UUID[] = "PonteCam-tempo-1";
 // Tipos de mensagem do protocolo de vídeo.
 constexpr uint8_t MSG_HELLO = 1;
 constexpr uint8_t MSG_VIDEO = 2;
+constexpr uint8_t MSG_STATUS = 3;
 constexpr uint8_t MSG_WELCOME = 0x81;
+constexpr uint8_t MSG_TALLY = 0x82;
+constexpr int TALLY_OFF = 0;
+constexpr int TALLY_PREVIEW = 1;
+constexpr int TALLY_PROGRAM = 2;
+constexpr float TALLY_CHECK_SECONDS = 0.2f;
 
 struct PonteCam {
 	obs_source_t *source = nullptr;
@@ -49,6 +57,11 @@ struct PonteCam {
 	std::mutex settingsLock;
 	std::string audioName;
 	int64_t trimMs = 0;
+	std::string phoneState; // bateria e temperatura, em texto; vazio sem celular
+	bool heating = false;
+
+	std::atomic<int> tally{TALLY_OFF};
+	float sinceTallyCheck = 0;
 
 	AVCodecContext *codec = nullptr;
 	AVBufferRef *device = nullptr;
@@ -347,6 +360,28 @@ bool handshake(PonteCam *cam, std::vector<uint8_t> &data)
 	return openDecoder(cam, codec == "hevc" ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
 }
 
+// O que o celular informa de si a cada 2 s.
+void phoneStatus(PonteCam *cam, const std::vector<uint8_t> &data)
+{
+	obs_data_t *status = obs_data_create_from_json(reinterpret_cast<const char *>(data.data()));
+	if (!status)
+		return;
+	bool heating = obs_data_get_bool(status, "aquecendo");
+	char text[128];
+	snprintf(text, sizeof(text), "bateria %lld%%%s, %.0f °C%s", obs_data_get_int(status, "bateria"),
+		 obs_data_get_bool(status, "carregando") ? " (carregando)" : "",
+		 obs_data_get_double(status, "temperatura"), heating ? ", AQUECENDO" : "");
+	obs_data_release(status);
+
+	std::lock_guard<std::mutex> guard(cam->settingsLock);
+	if (cam->phoneState.empty())
+		LOG(LOG_INFO, "celular: %s", text);
+	if (heating != cam->heating)
+		LOG(heating ? LOG_WARNING : LOG_INFO, "celular %s: %s", heating ? "aquecendo" : "esfriou", text);
+	cam->heating = heating;
+	cam->phoneState = text;
+}
+
 void videoLoop(PonteCam *cam)
 {
 	cam->listener = openSocket(SOCK_STREAM, cam->port);
@@ -360,16 +395,98 @@ void videoLoop(PonteCam *cam)
 		if (handshake(cam, data)) {
 			uint8_t type = 0;
 			uint32_t size = 0;
+			int sentTally = -1;
 			while (cam->running && readMessage(cam->client, type, data, size)) {
 				if (type == MSG_VIDEO)
 					decode(cam, data, size);
+				else if (type == MSG_STATUS)
+					phoneStatus(cam, data);
+				// Só esta thread escreve no soquete; os quadros chegam 30 vezes por segundo.
+				int tally = cam->tally;
+				if (tally != sentTally) {
+					sentTally = tally;
+					sendMessage(cam->client, MSG_TALLY, std::string(1, char(tally)));
+					LOG(LOG_INFO, "tally: %s",
+					    tally == TALLY_PROGRAM ? "no ar" : tally == TALLY_PREVIEW ? "prévia" : "fora");
+				}
 			}
 			LOG(LOG_INFO, "celular desconectado");
+		}
+		{
+			std::lock_guard<std::mutex> guard(cam->settingsLock);
+			cam->phoneState.clear();
+			cam->heating = false;
 		}
 		closeDecoder(cam);
 		closeAtomic(cam->client);
 		obs_source_output_video(cam->source, nullptr);
 	}
+}
+
+// A prévia do modo estúdio só se descobre pela API da interface; carregada em tempo de execução
+// para o plugin não depender dela para compilar.
+using StudioModeFn = bool (*)();
+using PreviewSceneFn = obs_source_t *(*)();
+
+struct Search {
+	obs_source_t *wanted;
+	bool found;
+};
+
+bool inStudioPreview(obs_source_t *source)
+{
+	HMODULE frontend = GetModuleHandleW(L"obs-frontend-api.dll");
+	if (!frontend)
+		return false;
+	auto studioMode = reinterpret_cast<StudioModeFn>(
+		GetProcAddress(frontend, "obs_frontend_preview_program_mode_active"));
+	auto previewScene = reinterpret_cast<PreviewSceneFn>(
+		GetProcAddress(frontend, "obs_frontend_get_current_preview_scene"));
+	if (!studioMode || !previewScene || !studioMode())
+		return false;
+	obs_source_t *scene = previewScene();
+	if (!scene)
+		return false;
+	// Só itens visíveis, inclusive dentro de grupos e cenas aninhadas.
+	Search search{source, false};
+	obs_source_enum_active_tree(
+		scene,
+		[](obs_source_t *, obs_source_t *child, void *param) {
+			auto *s = static_cast<Search *>(param);
+			if (child == s->wanted)
+				s->found = true;
+		},
+		&search);
+	obs_source_release(scene);
+	return search.found;
+}
+
+// Roda na thread da interface, a única em que é seguro perguntar pela prévia.
+void checkTally(void *param)
+{
+	auto *weak = static_cast<obs_weak_source_t *>(param);
+	obs_source_t *source = obs_weak_source_get_source(weak);
+	if (source) {
+		auto *cam = static_cast<PonteCam *>(obs_obj_get_data(source));
+		if (cam) {
+			// "Ativa" é aparecer na saída do programa; continua conectada de qualquer forma.
+			cam->tally = obs_source_active(source) ? TALLY_PROGRAM
+				     : inStudioPreview(source) ? TALLY_PREVIEW
+							       : TALLY_OFF;
+		}
+		obs_source_release(source);
+	}
+	obs_weak_source_release(weak);
+}
+
+void tick(void *data, float seconds)
+{
+	auto *cam = static_cast<PonteCam *>(data);
+	cam->sinceTallyCheck += seconds;
+	if (cam->sinceTallyCheck < TALLY_CHECK_SECONDS)
+		return;
+	cam->sinceTallyCheck = 0;
+	obs_queue_task(OBS_TASK_UI, checkTally, obs_source_get_weak_source(cam->source), false);
 }
 
 // "Câmera nº" N no app usa a porta 9001 + N.
@@ -436,16 +553,34 @@ bool addAudioSource(void *list, obs_source_t *source)
 	return true;
 }
 
-obs_properties_t *properties(void *)
+std::string stateLine(PonteCam *cam)
+{
+	std::lock_guard<std::mutex> guard(cam->settingsLock);
+	return cam->phoneState.empty() ? "Celular: não conectado" : "Celular: " + cam->phoneState;
+}
+
+obs_properties_t *properties(void *data)
 {
 	obs_properties_t *props = obs_properties_create();
+	if (data) {
+		auto *cam = static_cast<PonteCam *>(data);
+		obs_properties_add_text(props, "state", stateLine(cam).c_str(), OBS_TEXT_INFO);
+		obs_properties_add_button2(
+			props, "refresh", "Atualizar bateria e temperatura",
+			[](obs_properties_t *all, obs_property_t *, void *param) {
+				obs_property_set_description(obs_properties_get(all, "state"),
+							     stateLine(static_cast<PonteCam *>(param)).c_str());
+				return true;
+			},
+			cam);
+	}
 	obs_properties_add_int(props, "camera", "Câmera nº (igual à do app)", 1, 8, 1);
 	obs_property_t *list = obs_properties_add_list(props, "audio", "Sincronizar o áudio de", OBS_COMBO_TYPE_LIST,
 						       OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(list, "(nenhum)", "");
 	obs_enum_sources(addAudioSource, list);
 	obs_properties_add_int(props, "trim", "Ajuste fino do áudio (ms)", -500, 500, 1);
-	obs_properties_add_text(props, "help", "No app: marque \"Plugin OBS\" e toque em Iniciar. Câmera N usa a porta 9001+N.",
+	obs_properties_add_text(props, "help", "No app: escolha \"Plugin OBS\" e toque em Iniciar. Câmera N usa a porta 9001+N.",
 				OBS_TEXT_INFO);
 	return props;
 }
@@ -466,6 +601,7 @@ bool obs_module_load(void)
 	info.destroy = destroy;
 	info.update = update;
 	info.get_properties = properties;
+	info.video_tick = tick;
 	info.get_defaults = [](obs_data_t *settings) { obs_data_set_default_int(settings, "camera", 1); };
 	info.icon_type = OBS_ICON_TYPE_CAMERA;
 	obs_register_source(&info);

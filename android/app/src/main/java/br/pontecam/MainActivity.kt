@@ -4,11 +4,13 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.SystemClock
 import android.text.InputType
@@ -16,7 +18,6 @@ import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.style.StyleSpan
 import android.text.style.ForegroundColorSpan
-import android.util.Log
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
@@ -36,6 +37,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
+import android.widget.Toast
 
 class MainActivity : Activity(), SurfaceHolder.Callback {
 
@@ -52,6 +54,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var imagePanel: ImagePanel
     private lateinit var settingsPanel: ScrollView
     private lateinit var blackout: TextView
+    private lateinit var deviceInfo: TextView
+    private lateinit var tally: View
 
     private lateinit var host: EditText
     private lateinit var camera: EditText
@@ -74,7 +78,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var lens: Lens? = null
 
     private var controlsHidden = false
-    private var tapOnlyReveals = false
+    private var swallowGesture = false
     private var noteUntil = 0L
     private var sessions = 0
     private val hideControls = Runnable { setControlsHidden(true) }
@@ -83,6 +87,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getPreferences(MODE_PRIVATE)
+        // Antes de tudo: assim uma falha na própria abertura também fica registrada.
+        AppLog.init(this, prefs.getBoolean("log", false))?.let {
+            Toast.makeText(this, "O app fechou sozinho. Registro em Downloads/PonteCam/$it", Toast.LENGTH_LONG).show()
+        }
         image = ImageSettings.load(prefs)
         setContentView(buildScreen())
         loadDevice()
@@ -109,6 +117,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             setShadowLayer(6f, 0f, 0f, Color.BLACK)
         }
         lensRow = LinearLayout(this)
+        deviceInfo = TextView(this).apply {
+            textSize = 12f
+            setShadowLayer(6f, 0f, 0f, Color.BLACK)
+        }
+        // Moldura do tally: só na tela, nunca no vídeo. Não recebe toques.
+        tally = View(this).apply { visibility = View.GONE }
 
         gridButton = Ui.tile(this, R.drawable.ic_grid, "Grade") {
             framing.grid = !framing.grid
@@ -142,6 +156,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             setBackgroundColor(Color.BLACK)
             addView(stage, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
             addView(status, place(-2, -2, Gravity.TOP or Gravity.START, left = bar))
+            addView(deviceInfo, place(-2, -2, Gravity.TOP or Gravity.END, right = bar))
             addView(lensRow, place(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
             addView(leftBar, place(-2, -2, Gravity.CENTER_VERTICAL or Gravity.START, left = edge))
             addView(rightBar, place(-2, -2, Gravity.CENTER_VERTICAL or Gravity.END, right = edge))
@@ -149,6 +164,39 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             addView(imagePanel, place(panelWidth, -1, Gravity.END, right = bar))
             addView(settingsPanel, place(panelWidth, -1, Gravity.END, right = bar))
             addView(blackout, FrameLayout.LayoutParams(-1, -1))
+            addView(tally, FrameLayout.LayoutParams(-1, -1)) // por cima até da tela preta
+        }
+    }
+
+    /** Padrão de estúdio: vermelho no programa, verde só na prévia. */
+    private fun showTally(state: Int) {
+        val color = when (state) {
+            DirectSender.TALLY_PROGRAM -> Ui.TALLY_PROGRAM
+            DirectSender.TALLY_PREVIEW -> Ui.TALLY_PREVIEW
+            else -> {
+                tally.visibility = View.GONE
+                return
+            }
+        }
+        tally.background = GradientDrawable().apply {
+            cornerRadius = Ui.dp(this@MainActivity, 22).toFloat()
+            setStroke(Ui.dp(this@MainActivity, 6), color)
+        }
+        tally.visibility = View.VISIBLE
+    }
+
+    private var deviceReads = 0
+    private var wasHeating = false
+
+    private val updateDeviceInfo = object : Runnable {
+        override fun run() {
+            val state = DeviceState.read(this@MainActivity)
+            deviceInfo.text = state.label()
+            deviceInfo.setTextColor(if (state.heating || state.lowBattery) Ui.WARNING else Color.WHITE)
+            // No registro: a cada minuto e quando começa ou para de aquecer.
+            if (deviceReads++ % 12 == 0 || state.heating != wasHeating) AppLog.i("aparelho: ${state.json()}")
+            wasHeating = state.heating
+            deviceInfo.postDelayed(this, 5000)
         }
     }
 
@@ -197,8 +245,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             prefs.edit().putBoolean("plugin", pluginMode).apply()
             showModeFields()
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 6) })
-        host = field("IP do PC", "host", "192.168.0.10", InputType.TYPE_CLASS_PHONE)
-        bitrate = field("Bitrate (Mbps)", "bitrate", "50", InputType.TYPE_CLASS_NUMBER)
+        host = field("IP do PC", "host", "", InputType.TYPE_CLASS_PHONE)
+        host.hint = "ex.: 192.168.0.10"
+        // Vazio vale o padrão, que aparece apagado no campo.
+        bitrate = field("Bitrate (Mbps)", "bitrateMbps", "", InputType.TYPE_CLASS_NUMBER)
+        bitrate.hint = "$DEFAULT_MBPS (padrão)"
+        listOf(host, bitrate).forEach { it.setHintTextColor(Ui.HINT) }
         var first = content.childCount
         camera = field("Câmera nº (várias câmeras)", "camera", "1", InputType.TYPE_CLASS_NUMBER)
         for (i in first until content.childCount) pluginOnly.add(content.getChildAt(i))
@@ -208,6 +260,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         showModeFields()
         content.addView(Ui.tile(this, R.drawable.ic_settings, "Diagnóstico", ::showReport),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 14) })
+        content.addView(Ui.caption(this, "Registro de problemas"))
+        content.addView(Ui.pillToggle(this, listOf("Desligado", "Ligado"), if (AppLog.enabled) 1 else 0) {
+            prefs.edit().putBoolean("log", it == 1).apply()
+            AppLog.setEnabled(this, it == 1)
+            AppLog.i("registro ligado: $profile, lente ${lens?.label}, $image")
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 6) })
+        content.addView(Ui.caption(this, "Sem imagem nem áudio. Inclui modelo, ajustes e IP do PC."))
+        content.addView(Ui.tile(this, R.drawable.ic_settings, "Compartilhar registro", ::shareLog),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 8) })
 
         return ScrollView(this).apply {
             background = Ui.rounded(context, Ui.PANEL)
@@ -279,16 +340,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            // Com os botões escondidos, o primeiro toque só os traz de volta, sem mexer no foco.
-            tapOnlyReveals = controlsHidden
+            // Com os botões escondidos, o primeiro toque só os traz de volta: não pode apertar um
+            // "Parar" invisível nem mexer no foco. A tela preta trata os próprios toques.
+            swallowGesture = controlsHidden && blackout.visibility != View.VISIBLE
             if (controlsHidden) setControlsHidden(false)
             scheduleHide()
         }
-        return super.dispatchTouchEvent(event)
+        return swallowGesture || super.dispatchTouchEvent(event)
     }
 
     private fun tapPreview(x: Float, y: Float) {
-        if (tapOnlyReveals) return
         if (panelOpen) return togglePanel(if (imagePanel.visibility == View.VISIBLE) imagePanel else settingsPanel)
         val current = streamer ?: return
         val caps = currentCaps() ?: return
@@ -317,7 +378,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun releaseFocus() {
-        if (tapOnlyReveals || framing.focus == null) return
+        if (framing.focus == null) return
         framing.focus = null
         streamer?.releaseFocus()
     }
@@ -326,6 +387,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun loadDevice() {
         profiles = DeviceCaps.profiles(this)
         if (profiles.isEmpty()) {
+            AppLog.w("nenhuma combinação de câmera e codificador compatível")
             showStatus("Nenhuma combinação de câmera e codificador compatível. Veja o Diagnóstico.")
             return
         }
@@ -460,7 +522,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun showReport() {
         val summary = DeviceCaps.summary(this)
         val technical = DeviceCaps.report(this)
-        technical.lines().forEach { Log.i("PonteCam", "diagnostico: $it") }
+        technical.lines().forEach { AppLog.i("diagnostico: $it", toFile = false) } // o arquivo já o leva
         // Linhas em maiúsculas são títulos.
         val styled = SpannableStringBuilder()
         summary.lines().forEach { line ->
@@ -486,9 +548,23 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         dialog.show()
     }
 
+    private fun shareLog() {
+        runCatching {
+            val (name, uri) = AppLog.export(this)
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            send.clipData = ClipData.newRawUri(name, uri)
+            startActivity(Intent.createChooser(send, "Enviar registro"))
+        }.onFailure {
+            AppLog.e("compartilhar o registro", it)
+            showNote("Não consegui criar o arquivo do registro")
+        }
+    }
+
     private fun useRecommended(best: Profile) {
         bitrate.setText(DeviceCaps.recommendedMbps(best).toString())
-        prefs.edit().putString("quality", best.id).putString("bitrate", bitrate.text.toString()).apply()
+        prefs.edit().putString("quality", best.id).putString("bitrateMbps", bitrate.text.toString()).apply()
         reopenAfter {
             selectProfile(best)
             showQualityMenus()
@@ -498,7 +574,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private val hasCameraPermission
         get() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
-    private fun wantedBitrate() = (bitrate.text.toString().toIntOrNull() ?: 50).coerceIn(5, 100) * 1_000_000
+    private fun wantedBitrate() = (bitrate.text.toString().toIntOrNull() ?: DEFAULT_MBPS).coerceIn(5, 100) * 1_000_000
 
     /** Abre a câmera para a prévia, sem enviar nada. */
     private fun openCamera() {
@@ -541,7 +617,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         prefs.edit()
             .putString("camera", number.toString())
             .putString("host", address)
-            .putString("bitrate", (wantedBitrate() / 1_000_000).toString())
+            .putString("bitrateMbps", bitrate.text.toString().trim())
             .putString("latency", buffer.toString())
             .apply()
 
@@ -561,7 +637,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         // Avisos de um envio já encerrado não podem sobrescrever o estado atual.
         val session = ++sessions
         live = true
-        current.goLive(link) { message ->
+        val onTally = { state: Int -> runOnUiThread { if (session == sessions) showTally(state) } }
+        current.goLive(link, onTally) { message ->
             runOnUiThread {
                 if (session == sessions && SystemClock.uptimeMillis() >= noteUntil) showStatus(message)
             }
@@ -576,6 +653,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         sessions++
         noteUntil = 0
         streamer?.goOffline()
+        showTally(DirectSender.TALLY_OFF)
         showStartButton(running = false)
         setControlsHidden(false)
         scheduleHide()
@@ -600,6 +678,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     override fun onStop() {
         super.onStop()
         setBlackout(false)
+        deviceInfo.removeCallbacks(updateDeviceInfo)
         closeCamera()
         // Voltar ao app é abrir de novo: as travas começam desligadas.
         image.lockExposure = false
@@ -609,10 +688,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onStart() {
         super.onStart()
+        updateDeviceInfo.run()
         openCamera()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        AppLog.i("permissões: ${permissions.zip(grantResults.toList())}")
         openCamera()
     }
 
@@ -626,5 +707,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         surfaceReady = false
         closeCamera()
+    }
+
+    private companion object {
+        const val DEFAULT_MBPS = 50
     }
 }

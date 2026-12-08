@@ -1,6 +1,5 @@
 package br.pontecam
 
-import android.util.Log
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
@@ -14,6 +13,8 @@ class DirectSender(
     private val port: Int,
     private val hello: () -> String,
     private val requestKeyFrame: () -> Unit,
+    private val status: () -> String,
+    private val onTally: (Int) -> Unit,
     private val onState: (connected: Boolean, message: String) -> Unit,
 ) {
     private val queue = LinkedBlockingQueue<ByteArray>()
@@ -44,15 +45,22 @@ class DirectSender(
                         waitingKey = true
                         requestKeyFrame()
                         onState(true, "Conectado ao plugin")
+                        var nextStatus = 0L
                         while (running) {
                             write(out, VIDEO, queue.take())
                             sent++
+                            // Bateria e temperatura vão de carona, a cada 2 s.
+                            if (System.nanoTime() >= nextStatus) {
+                                nextStatus = System.nanoTime() + 2_000_000_000L
+                                write(out, STATUS, status().toByteArray())
+                            }
                         }
                     }
                 }.onFailure {
                     if (running) onState(false, "Sem conexão com o plugin (${it.message}). Tentando de novo…")
                 }
                 socket = null
+                onTally(TALLY_OFF) // sem conexão não se sabe se está no ar
                 if (running) runCatching { Thread.sleep(1000) }
             }
         }
@@ -65,7 +73,7 @@ class DirectSender(
         out.flush()
     }
 
-    /** Mensagens do PC. Hoje só a apresentação do plugin; os comandos entram por aqui. */
+    /** Mensagens do PC: resposta do plugin e tally. Os comandos entram por aqui. */
     private fun listen(s: Socket) {
         thread(name = "recebe-plugin") {
             runCatching {
@@ -75,7 +83,11 @@ class DirectSender(
                     if (size < 1 || size > 65536) break
                     val type = input.readUnsignedByte()
                     val payload = ByteArray(size - 1).also { input.readFully(it) }
-                    if (type == WELCOME) Log.i("PonteCam", "plugin: ${String(payload)}")
+                    if (type == WELCOME) AppLog.i("plugin: ${String(payload)}")
+                    if (type == TALLY && payload.size == 1 && running) {
+                        AppLog.i("tally=${payload[0]}")
+                        onTally(payload[0].toInt())
+                    }
                 }
             }
         }
@@ -104,9 +116,15 @@ class DirectSender(
         worker?.interrupt()
     }
 
-    private companion object {
-        const val HELLO = 1
-        const val VIDEO = 2
-        const val WELCOME = 0x81
+    companion object {
+        const val TALLY_OFF = 0
+        const val TALLY_PREVIEW = 1
+        const val TALLY_PROGRAM = 2
+
+        private const val HELLO = 1
+        private const val VIDEO = 2
+        private const val STATUS = 3
+        private const val WELCOME = 0x81
+        private const val TALLY = 0x82
     }
 }

@@ -19,7 +19,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
-import android.util.Log
 import android.view.Surface
 import com.pedro.common.ConnectChecker
 import com.pedro.common.VideoCodec
@@ -83,6 +82,7 @@ class Streamer(
     /** Abre a câmera e mostra a prévia. */
     fun open() {
         handler.post {
+            AppLog.i("abrindo câmera ${lens.cameraId} (${lens.label}), $profile a $bitrate bps, $image")
             runCatching {
                 startEncoder()
                 openCamera()
@@ -90,10 +90,12 @@ class Streamer(
         }
     }
 
-    fun goLive(link: Link, onStatus: (String) -> Unit) {
+    /** [onTally] só é chamado no modo plugin: o SRT não tem canal de volta. */
+    fun goLive(link: Link, onTally: (Int) -> Unit, onStatus: (String) -> Unit) {
         handler.post {
+            AppLog.i("iniciar envio: $link")
             air?.close()
-            air = OnAir(link, onStatus)
+            air = OnAir(link, onTally, onStatus)
             // Se a câmera ainda está abrindo, o envio começa quando ela terminar.
             startSending()
         }
@@ -103,6 +105,7 @@ class Streamer(
         handler.post {
             val current = air ?: return@post
             air = null
+            AppLog.i("parar envio")
             current.close()
             encoderSurface?.let { request?.removeTarget(it) }
             applyImage()
@@ -112,6 +115,7 @@ class Streamer(
     fun close() {
         stopped = true
         handler.post {
+            AppLog.i("fechando câmera")
             air?.close()
             air = null
             runCatching { session?.close() }
@@ -217,6 +221,7 @@ class Streamer(
     /** Aplica os controles de imagem na câmera em funcionamento. */
     fun updateImage() {
         handler.post {
+            AppLog.i("imagem: $image")
             semiAuto.settingsChanged()
             applyImage()
         }
@@ -262,7 +267,7 @@ class Streamer(
         if (focusFrames < 8) return
         val locked = state == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
         if (!locked && state != CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED) return
-        Log.i(TAG, "foco no toque: ${if (locked) "travado" else "falhou"} em $focusFrames quadros")
+        AppLog.i("foco no toque: ${if (locked) "travado" else "falhou"} em $focusFrames quadros")
         focusFrames = -1
         if (!locked) {
             releaseFocus()
@@ -290,7 +295,7 @@ class Streamer(
         runCatching {
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, action)
             session?.capture(builder.build(), null, handler)
-        }.onFailure { Log.e(TAG, "gatilho do foco", it) }
+        }.onFailure { AppLog.e("gatilho do foco", it) }
         builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
     }
 
@@ -325,7 +330,7 @@ class Streamer(
             }
             if (results % profile.fps != 0) return
             val sensorNs = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
-            Log.i(TAG, "camera_ms=${(SystemClock.elapsedRealtimeNanos() - sensorNs) / 1_000_000}" +
+            AppLog.i("camera_ms=${(SystemClock.elapsedRealtimeNanos() - sensorNs) / 1_000_000}" +
                 " exposicao_us=${(result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0) / 1000}" +
                 " iso=${result.get(CaptureResult.SENSOR_SENSITIVITY)}" +
                 " pipeline=${result.get(CaptureResult.REQUEST_PIPELINE_DEPTH)}" +
@@ -333,7 +338,8 @@ class Streamer(
                 " af=${result.get(CaptureResult.CONTROL_AF_STATE)}" +
                 " foco=${result.get(CaptureResult.LENS_FOCUS_DISTANCE)}" +
                 // Em câmeras com várias lentes, confere se o aparelho trocou mesmo de lente.
-                " lente=${result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)}")
+                " lente=${result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)}",
+                toFile = results % (profile.fps * 10) == 0)
         }
     }
 
@@ -354,7 +360,7 @@ class Streamer(
                 val isConfig = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
                 if (!isConfig && info.size > 0) air?.send(buffer, info)
                 codec.releaseOutputBuffer(index, false)
-            }.onFailure { Log.e(TAG, "saída do codificador", it) }
+            }.onFailure { AppLog.e("saída do codificador", it) }
         }
 
         override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) =
@@ -386,12 +392,16 @@ class Streamer(
         .toString()
 
     private fun fail(message: String, cause: Throwable? = null) {
-        Log.e(TAG, message, cause)
+        AppLog.e(message, cause)
         onError(message)
     }
 
     /** Um período no ar: conexão, relógio e contadores, descartados juntos ao parar. */
-    private inner class OnAir(private val link: Link, private val onStatus: (String) -> Unit) : ConnectChecker {
+    private inner class OnAir(
+        private val link: Link,
+        private val onTally: (Int) -> Unit,
+        private val onStatus: (String) -> Unit,
+    ) : ConnectChecker {
         private val clock = ClockSync(link.host)
         private var client: SrtClient? = null
         private var direct: DirectSender? = null
@@ -406,8 +416,12 @@ class Streamer(
             started = true
             clock.start()
             if (link.pluginMode) {
-                direct = DirectSender(link.host, link.pluginPort, ::hello, ::requestKeyFrame) { ok, message ->
+                direct = DirectSender(
+                    link.host, link.pluginPort, ::hello, ::requestKeyFrame,
+                    { DeviceState.read(context).json() }, onTally,
+                ) { ok, message ->
                     connected = ok
+                    AppLog.i(message)
                     report(message)
                 }.also { it.start() }
             } else {
@@ -471,8 +485,9 @@ class Streamer(
             }
 
             if (frame % profile.fps == 0) {
-                Log.i(TAG, "codificado_ms=${ageUs / 1000}")
                 val dropped = plugin?.dropped ?: client?.droppedVideoFrames ?: 0
+                AppLog.i("codificado_ms=${ageUs / 1000} descartados=$dropped relogio=${sync != null}",
+                    toFile = frame % (profile.fps * 10) == 0)
                 report(
                     (if (connected) "Conectado" else "Sem conexão") + "  ·  TC $timecode  ·  ${ageUs / 1000} ms" +
                         (if (dropped > 0) "  ·  $dropped descartados" else "") +
@@ -488,6 +503,7 @@ class Streamer(
         override fun onConnectionStarted(url: String) = report("Conectando a $url")
 
         override fun onConnectionSuccess() {
+            AppLog.i("SRT conectado")
             // A biblioteca limpa os parâmetros a cada conexão; reenvia e pede um quadro-chave.
             handler.post { sendVideoInfo() }
             requestKeyFrame()
@@ -497,6 +513,7 @@ class Streamer(
 
         override fun onConnectionFailed(reason: String) {
             connected = false
+            AppLog.w("SRT sem conexão: $reason")
             report("Sem conexão ($reason). Tentando de novo…")
             if (!closed) client?.reConnect(1000)
         }
@@ -505,9 +522,5 @@ class Streamer(
         override fun onAuthError() = report("Erro de autenticação")
         override fun onAuthSuccess() = Unit
         override fun onNewBitrate(bitrate: Long) = Unit
-    }
-
-    private companion object {
-        const val TAG = "PonteCam"
     }
 }

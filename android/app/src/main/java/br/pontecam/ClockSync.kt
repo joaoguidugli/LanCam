@@ -1,7 +1,6 @@
 package br.pontecam
 
 import android.os.SystemClock
-import android.util.Log
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -40,7 +39,7 @@ class ClockSync(private val host: String, private val port: Int = 9001) {
                                 if (samples.size > 40) samples.removeFirst()
                                 estimate = samples.minByOrNull { it.rttUs }
                             }
-                        }.onFailure { Log.w("PonteCam", "sincronia: $it") }
+                        }.onFailure { AppLog.w("sincronia: $it") }
                         runCatching { Thread.sleep(250) }
                     }
                 }

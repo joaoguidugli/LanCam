@@ -5,7 +5,6 @@ import android.graphics.Color
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureResult
 import android.os.Handler
-import android.util.Log
 import android.view.PixelCopy
 import android.view.Surface
 import kotlin.math.abs
@@ -77,7 +76,7 @@ class SemiAuto(
             target = brightness
             product = exposure.toDouble() * iso
             compute()
-            Log.i("PonteCam", "semiauto calibrado: brilho=$brightness valores=$values")
+            AppLog.i("semiauto calibrado: brilho=$brightness valores=$values")
             apply()
         }
     }
@@ -129,7 +128,7 @@ class SemiAuto(
             }, handler)
         }.onFailure {
             measuring = false
-            Log.e("PonteCam", "medição da prévia", it)
+            AppLog.e("medição da prévia", it)
         }
     }
 }
