@@ -3,6 +3,7 @@ package br.pontecam
 import android.content.SharedPreferences
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CameraMetadata
+import android.os.Build
 import android.util.Range
 import kotlin.math.roundToInt
 
@@ -13,7 +14,7 @@ import kotlin.math.roundToInt
 data class ImageSettings(
     var whiteBalance: Int = CameraMetadata.CONTROL_AWB_MODE_AUTO,
     var lockWhiteBalance: Boolean = false,
-    var manualExposure: Boolean = false,
+    var exposureMode: Int = EXPOSURE_AUTO,
     var evSixths: Int = 0,          // compensação em sextos de EV, convertida ao passo da câmera
     var lockExposure: Boolean = false,
     var shutter: Int = 60,          // 1/shutter segundo
@@ -24,28 +25,57 @@ data class ImageSettings(
     var opticalStabilization: Boolean = true,
     var torch: Boolean = false,
 ) {
-    /** Define sempre as chaves suportadas, para que desligar uma opção volte ao automático. */
-    fun applyTo(request: CaptureRequest.Builder, fps: Int, caps: CameraCaps) = with(request) {
+    /**
+     * Define sempre as chaves suportadas, para que desligar uma opção volte ao automático.
+     * [semi] traz a exposição e o ISO calculados nos modos semiautomáticos ([SemiAuto]).
+     * [settled] diz se a câmera já teve tempo de acertar branco e exposição; travar antes disso
+     * congelaria a cor e o brilho errados.
+     */
+    fun applyTo(
+        request: CaptureRequest.Builder, fps: Int, caps: CameraCaps, semi: Pair<Long, Int>?, settled: Boolean,
+    ) = with(request) {
         if (whiteBalance in caps.awbModes) set(CaptureRequest.CONTROL_AWB_MODE, whiteBalance)
         else set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
-        if (caps.awbLock) set(CaptureRequest.CONTROL_AWB_LOCK, lockWhiteBalance)
+        if (caps.awbLock) set(CaptureRequest.CONTROL_AWB_LOCK, settled && lockWhiteBalance)
         set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(fps, fps))
         if (antiFlicker in caps.antiFlicker) set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, antiFlicker)
 
         val exposureRange = caps.exposureRange
         val isoRange = caps.isoRange
-        if (manualExposure && caps.manualSensor && exposureRange != null && isoRange != null) {
-            set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-            set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposureRange.clamp(1_000_000_000L / shutter))
-            set(CaptureRequest.SENSOR_SENSITIVITY, isoRange.clamp(iso))
-            set(CaptureRequest.SENSOR_FRAME_DURATION, 1_000_000_000L / fps)
-        } else {
+        // A câmera faz o semiautomático? Então ela cuida; senão valem os números de [semi].
+        val native = nativePriority(caps)
+        if (caps.hasPriorityModes && Build.VERSION.SDK_INT >= 36) {
+            set(CaptureRequest.CONTROL_AE_PRIORITY_MODE, native)
+        }
+        val fixed = if (exposureMode == EXPOSURE_MANUAL) 1_000_000_000L / shutter to iso else semi
+        if (native != CameraMetadata.CONTROL_AE_PRIORITY_MODE_OFF) {
             set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            if (exposureMode == EXPOSURE_SHUTTER) {
+                exposureRange?.let { set(CaptureRequest.SENSOR_EXPOSURE_TIME, it.clamp(1_000_000_000L / shutter)) }
+            } else {
+                isoRange?.let { set(CaptureRequest.SENSOR_SENSITIVITY, it.clamp(iso)) }
+            }
             if (caps.evStep > 0f) {
                 set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
                     caps.evRange.clamp((evSixths / 6f / caps.evStep).roundToInt()))
             }
-            if (caps.aeLock) set(CaptureRequest.CONTROL_AE_LOCK, lockExposure)
+            if (caps.aeLock) set(CaptureRequest.CONTROL_AE_LOCK, false)
+        } else if (exposureMode != EXPOSURE_AUTO && fixed != null &&
+            caps.manualSensor && exposureRange != null && isoRange != null
+        ) {
+            set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposureRange.clamp(fixed.first))
+            set(CaptureRequest.SENSOR_SENSITIVITY, isoRange.clamp(fixed.second))
+            set(CaptureRequest.SENSOR_FRAME_DURATION, 1_000_000_000L / fps)
+        } else {
+            // Nos semiautomáticos este é o instante de calibração: sem compensação nem trava.
+            val auto = exposureMode == EXPOSURE_AUTO
+            set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            if (caps.evStep > 0f) {
+                set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
+                    caps.evRange.clamp(((if (auto) evSixths else 0) / 6f / caps.evStep).roundToInt()))
+            }
+            if (caps.aeLock) set(CaptureRequest.CONTROL_AE_LOCK, settled && auto && lockExposure)
         }
 
         if (manualFocus && caps.canManualFocus) {
@@ -70,24 +100,38 @@ data class ImageSettings(
         }
     }
 
+    /** Modo de prioridade a pedir à câmera para o modo escolhido, ou "desligado" se ela não tiver. */
+    fun nativePriority(caps: CameraCaps) = when {
+        exposureMode == EXPOSURE_SHUTTER && caps.nativeShutterPriority ->
+            CameraMetadata.CONTROL_AE_PRIORITY_MODE_SENSOR_EXPOSURE_TIME_PRIORITY
+        exposureMode == EXPOSURE_ISO && caps.nativeIsoPriority ->
+            CameraMetadata.CONTROL_AE_PRIORITY_MODE_SENSOR_SENSITIVITY_PRIORITY
+        else -> CameraMetadata.CONTROL_AE_PRIORITY_MODE_OFF
+    }
+
     fun save(prefs: SharedPreferences) {
         prefs.edit()
-            .putInt("wb", whiteBalance).putBoolean("wbLock", lockWhiteBalance)
-            .putBoolean("manualExposure", manualExposure).putInt("ev", evSixths)
-            .putBoolean("aeLock", lockExposure).putInt("shutter", shutter).putInt("iso", iso)
+            .putInt("wb", whiteBalance)
+            .putInt("exposureMode", exposureMode).putInt("ev", evSixths)
+            .putInt("shutter", shutter).putInt("iso", iso)
             .putBoolean("manualFocus", manualFocus).putInt("focus", focus)
             .putInt("antiFlicker", antiFlicker).putBoolean("ois", opticalStabilization)
             .apply()
     }
 
     companion object {
-        // A lanterna não é restaurada, para não acender sozinha.
+        const val EXPOSURE_AUTO = 0
+        const val EXPOSURE_MANUAL = 1
+        const val EXPOSURE_SHUTTER = 2   // obturador fixo, ISO automático
+        const val EXPOSURE_ISO = 3       // ISO fixo, obturador automático
+
+        // Lanterna e travas não são restauradas: a lanterna acenderia sozinha, e uma trava
+        // congelaria o brilho e a cor do que a câmera visse ao abrir.
         fun load(p: SharedPreferences) = ImageSettings().apply {
             whiteBalance = p.getInt("wb", whiteBalance)
-            lockWhiteBalance = p.getBoolean("wbLock", false)
-            manualExposure = p.getBoolean("manualExposure", false)
+            exposureMode = p.getInt("exposureMode",
+                if (p.getBoolean("manualExposure", false)) EXPOSURE_MANUAL else EXPOSURE_AUTO)
             evSixths = p.getInt("ev", 0)
-            lockExposure = p.getBoolean("aeLock", false)
             shutter = p.getInt("shutter", shutter)
             iso = p.getInt("iso", iso)
             manualFocus = p.getBoolean("manualFocus", false)

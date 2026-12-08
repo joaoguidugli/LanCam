@@ -3,58 +3,64 @@ package br.pontecam
 import android.annotation.SuppressLint
 import android.content.Context
 import android.hardware.camera2.CameraCaptureSession
-import android.os.Build
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import com.pedro.common.ConnectChecker
 import com.pedro.common.VideoCodec
 import com.pedro.srt.srt.SrtClient
-import java.nio.ByteBuffer
-import java.util.concurrent.Executor
-import android.hardware.camera2.CaptureResult
-import android.hardware.camera2.TotalCaptureResult
-import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.util.concurrent.Executor
 
-/** Câmera -> codificador de hardware -> plugin ou SRT, com a hora de captura em cada quadro. */
+/** Para onde enviar: o plugin do OBS (TCP próprio) ou SRT. */
+data class Link(
+    val host: String,
+    val pluginMode: Boolean,
+    val pluginPort: Int,
+    val srtPort: Int,
+    val latencyMs: Int,
+)
+
+/**
+ * Câmera ligada enquanto a tela está aberta (prévia). Ao entrar no ar, o codificador passa a receber
+ * os quadros, sem reabrir a câmera: foco, exposição e branco continuam como estavam.
+ */
 class Streamer(
     private val context: Context,
     private val preview: Surface,
-    private val host: String,
-    port: Int,
-    bitrate: Int,
-    private val latencyMs: Int,
-    private val pluginMode: Boolean,
-    pluginPort: Int,
     private val profile: Profile,
+    bitrate: Int,
     private var lens: Lens,
     private val lenses: List<Lens>,
     private val image: ImageSettings,
-    private val onStatus: (String) -> Unit,
-) : ConnectChecker {
-
-    private val bitrate = bitrate.coerceAtMost(profile.maxBitrate)
+    private val onError: (String) -> Unit,
+) {
+    val bitrate = bitrate.coerceAtMost(profile.maxBitrate)
     private val caps = DeviceCaps.cameras(context).first { it.id == lens.cameraId }
     private val bitstream = Bitstream.of(profile.codec)
 
-    private val url = "srt://$host:$port/pontecam"
     private val thread = HandlerThread("pontecam").apply { start() }
     private val handler = Handler(thread.looper)
     private val executor = Executor { handler.post(it) }
-    private val client = SrtClient(this)
-    private val clock = ClockSync(host)
     private val timecodes = TimecodeClock(profile.fps)
+    private val semiAuto = SemiAuto(preview, handler, caps, profile.fps, image, ::applyImage)
     // Relógio em que a câmera marca os quadros do codificador; descoberto no primeiro quadro.
     private var sensorClockIsBoottime: Boolean? = null
 
@@ -62,46 +68,68 @@ class Streamer(
     private var encoderSurface: Surface? = null
     private var camera: CameraDevice? = null
     private var session: CameraCaptureSession? = null
-    @Volatile private var connected = false
-    // Modo "Plugin OBS": quadros direto por TCP (docs/protocolo-video.md).
     private var request: CaptureRequest.Builder? = null
-    private val direct = DirectSender(host, pluginPort, ::hello, ::requestKeyFrame) { ok, message ->
-        connected = ok
-        onStatus(message)
-    }
-    private var results = 0
+    private var air: OnAir? = null
 
-    private var frame = 0
-    private var firstPtsUs = -1L
+    private var results = 0
+    private var settled = false
+    private var focusRegion: MeteringRectangle? = null
+    private var focusFrames = -1       // quadros desde o toque; -1 quando não há busca em andamento
+    /** Chamado quando a câmera não consegue focar no ponto tocado. */
+    var onFocusFailed: () -> Unit = {}
+
     @Volatile private var stopped = false
 
-    fun start() {
-        clock.start()
-        client.setVideoCodec(if (profile.codec == Codec.HEVC) VideoCodec.H265 else VideoCodec.H264)
-        client.setOnlyVideo(true)
-        client.setLatency(latencyMs)
-        client.setReTries(1000)
+    /** Abre a câmera e mostra a prévia. */
+    fun open() {
         handler.post {
             runCatching {
                 startEncoder()
                 openCamera()
-            }.onFailure { fail("Falha ao iniciar: ${it.message}", it) }
+            }.onFailure { fail("Falha ao abrir a câmera: ${it.message}", it) }
         }
     }
 
-    fun stop() {
+    fun goLive(link: Link, onStatus: (String) -> Unit) {
+        handler.post {
+            air?.close()
+            air = OnAir(link, onStatus)
+            // Se a câmera ainda está abrindo, o envio começa quando ela terminar.
+            startSending()
+        }
+    }
+
+    fun goOffline() {
+        handler.post {
+            val current = air ?: return@post
+            air = null
+            current.close()
+            encoderSurface?.let { request?.removeTarget(it) }
+            applyImage()
+        }
+    }
+
+    fun close() {
         stopped = true
         handler.post {
+            air?.close()
+            air = null
             runCatching { session?.close() }
             runCatching { camera?.close() }
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
             runCatching { encoderSurface?.release() }
-            client.disconnect()
-            direct.stop()
-            clock.stop()
             thread.quitSafely()
         }
+    }
+
+    private fun startSending() {
+        val current = air ?: return
+        val builder = request ?: return
+        encoderSurface?.let { builder.addTarget(it) }
+        applyImage()
+        current.start()
+        requestKeyFrame()
     }
 
     private fun startEncoder() {
@@ -137,10 +165,10 @@ class Streamer(
         codec = encoder
     }
 
-    @SuppressLint("MissingPermission") // a Activity só chama start() com a permissão concedida
+    @SuppressLint("MissingPermission") // a Activity só chama open() com a permissão concedida
     private fun openCamera() {
         val manager = context.getSystemService(CameraManager::class.java)
-        manager.openCamera(lens.cameraId, executor,object : CameraDevice.StateCallback() {
+        manager.openCamera(lens.cameraId, executor, object : CameraDevice.StateCallback() {
             override fun onOpened(device: CameraDevice) {
                 if (stopped) return device.close()
                 camera = device
@@ -173,13 +201,12 @@ class Streamer(
                     if (stopped) return
                     session = s
                     request = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                        surfaces.forEach { addTarget(it) }
+                        addTarget(preview)
                         // A estabilização por software segura quadros; fica desligada pela latência.
                         set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                             CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
                     }
-                    applyImage()
-                    if (pluginMode) direct.start() else client.connect(url)
+                    if (air != null) startSending() else applyImage()
                 }
 
                 override fun onConfigureFailed(s: CameraCaptureSession) = fail("A câmera recusou $profile")
@@ -189,36 +216,122 @@ class Streamer(
 
     /** Aplica os controles de imagem na câmera em funcionamento. */
     fun updateImage() {
-        handler.post { applyImage() }
+        handler.post {
+            semiAuto.settingsChanged()
+            applyImage()
+        }
     }
 
     /** Troca de lente na mesma câmera (zoom do aparelho), sem interromper o envio. */
     fun setZoom(next: Lens) {
         handler.post {
             lens = next
+            releaseFocus()
+        }
+    }
+
+    /**
+     * Foca no ponto tocado e trava ali. [x] e [y] são frações da imagem já na posição do sensor.
+     * Só o foco muda; a exposição não é tocada.
+     */
+    fun focusAt(x: Float, y: Float) {
+        handler.post {
+            val sensor = caps.activeArray
+            // O vídeo 16:9 usa o centro do sensor: acha a área visível antes de converter o ponto.
+            val width = minOf(sensor.width(), sensor.height() * 16 / 9)
+            val height = width * 9 / 16
+            val side = width / 10
+            val left = ((sensor.width() - width) / 2 + x * width - side / 2).toInt()
+                .coerceIn(0, sensor.width() - side)
+            val top = ((sensor.height() - height) / 2 + y * height - side / 2).toInt()
+                .coerceIn(0, sensor.height() - side)
+            focusRegion = MeteringRectangle(left, top, side, side, MeteringRectangle.METERING_WEIGHT_MAX)
+            applyImage()
+            trigger(CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+            trigger(CaptureRequest.CONTROL_AF_TRIGGER_START)
+            focusFrames = 0
+        }
+    }
+
+    /** Área sem contraste: a lente iria parar em qualquer lugar. Melhor voltar ao automático. */
+    private fun checkFocus(result: CaptureResult) {
+        if (focusFrames < 0) return
+        val state = result.get(CaptureResult.CONTROL_AF_STATE)
+        focusFrames++
+        // Os primeiros quadros ainda trazem o estado de antes do toque.
+        if (focusFrames < 8) return
+        val locked = state == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+        if (!locked && state != CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED) return
+        Log.i(TAG, "foco no toque: ${if (locked) "travado" else "falhou"} em $focusFrames quadros")
+        focusFrames = -1
+        if (!locked) {
+            releaseFocus()
+            onFocusFailed()
+        }
+    }
+
+    /** Volta ao foco automático contínuo. */
+    fun releaseFocus() {
+        handler.post {
+            focusFrames = -1
+            if (focusRegion != null) {
+                focusRegion = null
+                trigger(CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+                request?.set(CaptureRequest.CONTROL_AF_REGIONS,
+                    arrayOf(MeteringRectangle(caps.activeArray, MeteringRectangle.METERING_WEIGHT_DONT_CARE)))
+            }
             applyImage()
         }
     }
 
-    private fun applyImage() {
+    /** Pedido avulso ao autofoco; o pedido repetido continua sem gatilho. */
+    private fun trigger(action: Int) {
         val builder = request ?: return
         runCatching {
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, action)
+            session?.capture(builder.build(), null, handler)
+        }.onFailure { Log.e(TAG, "gatilho do foco", it) }
+        builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+    }
+
+    private fun applyImage() {
+        val builder = request ?: return
+        if (stopped) return
+        runCatching {
             if (caps.zoomRange != null) builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, lens.zoom)
-            image.applyTo(builder, profile.fps, caps)
+            image.applyTo(builder, profile.fps, caps, semiAuto.values, settled)
+            val region = focusRegion
+            if (region != null && !image.manualFocus) {
+                builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+                builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(region))
+            }
             session?.setRepeatingRequest(builder.build(), captureTiming, handler)
         }.onFailure { fail("A câmera recusou o ajuste: ${it.message}", it) }
     }
 
-    /** Diagnóstico: quanto a câmera leva, da exposição até devolver o quadro. */
+    /** Acompanha cada quadro da câmera: foco, exposição semiautomática e diagnóstico. */
     private val captureTiming = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(
             session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult,
         ) {
-            if (++results % profile.fps != 0) return
+            if (stopped) return
+            checkFocus(result)
+            semiAuto.onFrame(result)
+            results++
+            // Dois segundos de câmera aberta: já dá para travar branco e exposição, se pedidos.
+            if (!settled && results >= profile.fps * 2) {
+                settled = true
+                if (image.lockWhiteBalance || image.lockExposure) applyImage()
+            }
+            if (results % profile.fps != 0) return
             val sensorNs = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
             Log.i(TAG, "camera_ms=${(SystemClock.elapsedRealtimeNanos() - sensorNs) / 1_000_000}" +
-                " exposicao_ms=${(result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0) / 1_000_000}" +
+                " exposicao_us=${(result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0) / 1000}" +
+                " iso=${result.get(CaptureResult.SENSOR_SENSITIVITY)}" +
                 " pipeline=${result.get(CaptureResult.REQUEST_PIPELINE_DEPTH)}" +
+                // Estado do foco: 4 = travado em foco, 5 = travado sem foco; distância em dioptrias.
+                " af=${result.get(CaptureResult.CONTROL_AF_STATE)}" +
+                " foco=${result.get(CaptureResult.LENS_FOCUS_DISTANCE)}" +
                 // Em câmeras com várias lentes, confere se o aparelho trocou mesmo de lente.
                 " lente=${result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)}")
         }
@@ -230,7 +343,7 @@ class Streamer(
         override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
             runCatching {
                 bitstream.configure(format)
-                sendVideoInfo()
+                air?.sendVideoInfo()
             }.onFailure { fail("Parâmetros do codificador não reconhecidos: ${it.message}", it) }
         }
 
@@ -239,7 +352,7 @@ class Streamer(
             runCatching {
                 val buffer = codec.getOutputBuffer(index) ?: return
                 val isConfig = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
-                if (!isConfig && info.size > 0) send(buffer, info)
+                if (!isConfig && info.size > 0) air?.send(buffer, info)
                 codec.releaseOutputBuffer(index, false)
             }.onFailure { Log.e(TAG, "saída do codificador", it) }
         }
@@ -248,64 +361,12 @@ class Streamer(
             fail("Erro do codificador: ${e.message}", e)
     }
 
-    private fun send(encoded: ByteBuffer, info: MediaCodec.BufferInfo) {
-        val sensorUs = info.presentationTimeUs
-        // Cada aparelho marca os quadros no relógio monotônico (não conta o repouso) ou no de
-        // inicialização (conta). O certo é o que dá uma idade pequena e positiva.
-        val monotonicAge = System.nanoTime() / 1000 - sensorUs
-        val boottimeAge = ClockSync.nowUs() - sensorUs
-        val boottime = sensorClockIsBoottime
-            ?: (monotonicAge !in 0..2_000_000 && boottimeAge in 0..2_000_000)
-                .also { sensorClockIsBoottime = it }
-        val ageUs = if (boottime) boottimeAge else monotonicAge
-        val captureMono = ClockSync.nowUs() - ageUs
-        val captureUtc = System.currentTimeMillis() * 1000 - ageUs
-        val sync = clock.estimate
-        val capturePc = sync?.let { captureMono + it.offsetUs } ?: 0L
-        // Com sincronia, o timecode segue o relógio do PC, o mesmo do áudio.
-        val timecode = timecodes.next(sensorUs, if (sync != null) capturePc else captureUtc)
-        val userData = TimeSei.userData(frame++, captureMono, captureUtc, capturePc, sync?.rttUs ?: 0L, ageUs)
-        val nal = bitstream.sei(timecode, userData)
-
-        encoded.position(info.offset)
-        encoded.limit(info.offset + info.size)
-        val picture = ByteArray(info.size).also { encoded.get(it) }
-        val data = nal + bitstream.clean(picture)
-
-        if (firstPtsUs < 0) firstPtsUs = sensorUs
-        val out = MediaCodec.BufferInfo()
-        out.set(0, data.size, sensorUs - firstPtsUs, info.flags)
-        if (pluginMode) {
-            val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
-            direct.send(if (key) bitstream.parameterSets + data else data, key)
-        } else {
-            client.sendVideo(ByteBuffer.wrap(data), out)
-        }
-
-        if (frame % profile.fps == 0) {
-            Log.i(TAG, "codificado_ms=${ageUs / 1000}")
-            val syncText = sync?.let { "relógio sincronizado (rtt ${it.rttUs / 1000} ms)" } ?: "sem sincronia de relógio"
-            onStatus(
-                (if (connected) "Conectado · " else "SEM CONEXÃO · ") + "TC $timecode ·câmera→codificado ${ageUs / 1000} ms · enviados ${if (pluginMode) direct.sent else client.sentVideoFrames} · " +
-                    "descartados ${if (pluginMode) direct.dropped else client.droppedVideoFrames} · $syncText"
-            )
-        }
-    }
-
     private fun requestKeyFrame() {
         handler.post {
             runCatching {
-                codec?.setParameters(android.os.Bundle().apply {
-                    putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
-                })
+                codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
             }
         }
-    }
-
-    private fun sendVideoInfo() {
-        val sps = bitstream.sps ?: return
-        val pps = bitstream.pps ?: return
-        client.setVideoInfo(ByteBuffer.wrap(sps), ByteBuffer.wrap(pps), bitstream.vps?.let { ByteBuffer.wrap(it) })
     }
 
     /** O que o celular diz de si ao conectar no plugin. */
@@ -326,29 +387,125 @@ class Streamer(
 
     private fun fail(message: String, cause: Throwable? = null) {
         Log.e(TAG, message, cause)
-        onStatus(message)
+        onError(message)
     }
 
-    override fun onConnectionStarted(url: String) = onStatus("Conectando a $url")
+    /** Um período no ar: conexão, relógio e contadores, descartados juntos ao parar. */
+    private inner class OnAir(private val link: Link, private val onStatus: (String) -> Unit) : ConnectChecker {
+        private val clock = ClockSync(link.host)
+        private var client: SrtClient? = null
+        private var direct: DirectSender? = null
+        @Volatile private var connected = false
+        @Volatile private var closed = false
+        private var started = false
+        private var frame = 0
+        private var firstPtsUs = -1L
 
-    override fun onConnectionSuccess() {
-        // A biblioteca limpa os parâmetros a cada conexão; reenvia e pede um quadro-chave.
-        handler.post { sendVideoInfo() }
-        requestKeyFrame()
-        connected = true
-        onStatus("Conectado")
+        fun start() {
+            if (started) return
+            started = true
+            clock.start()
+            if (link.pluginMode) {
+                direct = DirectSender(link.host, link.pluginPort, ::hello, ::requestKeyFrame) { ok, message ->
+                    connected = ok
+                    report(message)
+                }.also { it.start() }
+            } else {
+                client = SrtClient(this).also {
+                    it.setVideoCodec(if (profile.codec == Codec.HEVC) VideoCodec.H265 else VideoCodec.H264)
+                    it.setOnlyVideo(true)
+                    it.setLatency(link.latencyMs)
+                    it.setReTries(1000)
+                    it.connect("srt://${link.host}:${link.srtPort}/pontecam")
+                }
+            }
+        }
+
+        fun close() {
+            closed = true
+            client?.disconnect()
+            direct?.stop()
+            if (started) clock.stop()
+        }
+
+        fun sendVideoInfo() {
+            val sps = bitstream.sps ?: return
+            val pps = bitstream.pps ?: return
+            client?.setVideoInfo(ByteBuffer.wrap(sps), ByteBuffer.wrap(pps), bitstream.vps?.let { ByteBuffer.wrap(it) })
+        }
+
+        fun send(encoded: ByteBuffer, info: MediaCodec.BufferInfo) {
+            if (!started) return
+            val sensorUs = info.presentationTimeUs
+            // Cada aparelho marca os quadros no relógio monotônico (não conta o repouso) ou no de
+            // inicialização (conta). O certo é o que dá uma idade pequena e positiva.
+            val monotonicAge = System.nanoTime() / 1000 - sensorUs
+            val boottimeAge = ClockSync.nowUs() - sensorUs
+            val boottime = sensorClockIsBoottime
+                ?: (monotonicAge !in 0..2_000_000 && boottimeAge in 0..2_000_000)
+                    .also { sensorClockIsBoottime = it }
+            val ageUs = if (boottime) boottimeAge else monotonicAge
+            val captureMono = ClockSync.nowUs() - ageUs
+            val captureUtc = System.currentTimeMillis() * 1000 - ageUs
+            val sync = clock.estimate
+            val capturePc = sync?.let { captureMono + it.offsetUs } ?: 0L
+            // Com sincronia, o timecode segue o relógio do PC, o mesmo do áudio.
+            val timecode = timecodes.next(sensorUs, if (sync != null) capturePc else captureUtc)
+            val userData = TimeSei.userData(frame++, captureMono, captureUtc, capturePc, sync?.rttUs ?: 0L, ageUs)
+            val nal = bitstream.sei(timecode, userData)
+
+            encoded.position(info.offset)
+            encoded.limit(info.offset + info.size)
+            val picture = ByteArray(info.size).also { encoded.get(it) }
+            val data = nal + bitstream.clean(picture)
+
+            if (firstPtsUs < 0) firstPtsUs = sensorUs
+            val out = MediaCodec.BufferInfo()
+            out.set(0, data.size, sensorUs - firstPtsUs, info.flags)
+            val plugin = direct
+            if (plugin != null) {
+                val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                plugin.send(if (key) bitstream.parameterSets + data else data, key)
+            } else {
+                client?.sendVideo(ByteBuffer.wrap(data), out)
+            }
+
+            if (frame % profile.fps == 0) {
+                Log.i(TAG, "codificado_ms=${ageUs / 1000}")
+                val dropped = plugin?.dropped ?: client?.droppedVideoFrames ?: 0
+                report(
+                    (if (connected) "Conectado" else "Sem conexão") + "  ·  TC $timecode  ·  ${ageUs / 1000} ms" +
+                        (if (dropped > 0) "  ·  $dropped descartados" else "") +
+                        (if (sync == null) "  ·  sem relógio do PC" else ""),
+                )
+            }
+        }
+
+        private fun report(message: String) {
+            if (!closed) onStatus(message)
+        }
+
+        override fun onConnectionStarted(url: String) = report("Conectando a $url")
+
+        override fun onConnectionSuccess() {
+            // A biblioteca limpa os parâmetros a cada conexão; reenvia e pede um quadro-chave.
+            handler.post { sendVideoInfo() }
+            requestKeyFrame()
+            connected = true
+            report("Conectado")
+        }
+
+        override fun onConnectionFailed(reason: String) {
+            connected = false
+            report("Sem conexão ($reason). Tentando de novo…")
+            if (!closed) client?.reConnect(1000)
+        }
+
+        override fun onDisconnect() = Unit
+        override fun onAuthError() = report("Erro de autenticação")
+        override fun onAuthSuccess() = Unit
+        override fun onNewBitrate(bitrate: Long) = Unit
     }
-
-    override fun onConnectionFailed(reason: String) {
-        connected = false
-        onStatus("Sem conexão ($reason). Tentando de novo…")
-        if (!stopped) client.reConnect(1000)
-    }
-
-    override fun onDisconnect() = onStatus("Parado")
-    override fun onAuthError() = onStatus("Erro de autenticação")
-    override fun onAuthSuccess() = Unit
-    override fun onNewBitrate(bitrate: Long) = Unit
 
     private companion object {
         const val TAG = "PonteCam"

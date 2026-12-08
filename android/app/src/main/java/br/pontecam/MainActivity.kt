@@ -1,47 +1,71 @@
 package br.pontecam
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.InputType
+import android.text.SpannableString
+import android.text.SpannableStringBuilder
+import android.text.style.StyleSpan
+import android.text.style.ForegroundColorSpan
 import android.util.Log
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
-import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 
 class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private lateinit var surfaceView: SurfaceView
+    private lateinit var framing: FramingOverlay
+    private lateinit var status: TextView
+    private lateinit var startButton: TextView
+    private lateinit var imageButton: TextView
+    private lateinit var settingsButton: TextView
+    private lateinit var gridButton: TextView
+    private lateinit var lensRow: LinearLayout
+    private lateinit var leftBar: LinearLayout
+    private lateinit var rightBar: LinearLayout
+    private lateinit var imagePanel: ImagePanel
+    private lateinit var settingsPanel: ScrollView
+    private lateinit var blackout: TextView
+
     private lateinit var host: EditText
+    private lateinit var camera: EditText
     private lateinit var bitrate: EditText
     private lateinit var latency: EditText
-    private lateinit var button: Button
-    private lateinit var plugin: CheckBox
-    private lateinit var status: TextView
-    private lateinit var camera: EditText
+    private var pluginMode = false
+    private lateinit var resolution: Spinner
+    private lateinit var codec: Spinner
+
     private lateinit var image: ImageSettings
-    private lateinit var imagePanel: ImagePanel
-    private lateinit var quality: Spinner
-    private lateinit var lensRow: LinearLayout
     private lateinit var prefs: SharedPreferences
     private var surfaceReady = false
-    private var streamer: Streamer? = null
+    private var streamer: Streamer? = null     // câmera aberta (prévia e envio)
+    private var live = false
 
     // O que o aparelho oferece e o que está escolhido.
     private var profiles = emptyList<Profile>()
@@ -49,78 +73,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var lenses = emptyList<Lens>()
     private var lens: Lens? = null
 
+    private var controlsHidden = false
+    private var tapOnlyReveals = false
+    private var noteUntil = 0L
+    private var sessions = 0
+    private val hideControls = Runnable { setControlsHidden(true) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getPreferences(MODE_PRIVATE)
-
-        surfaceView = SurfaceView(this).apply {
-            holder.setFixedSize(1920, 1080)
-            holder.addCallback(this@MainActivity)
-        }
-
-        fun field(hintText: String, value: String, type: Int, width: Int) = EditText(this).apply {
-            hint = hintText
-            setText(value)
-            inputType = type
-            minWidth = width
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.LTGRAY)
-        }
-        fun action(label: String, onClick: () -> Unit) = Button(this).apply {
-            text = label
-            setOnClickListener { onClick() }
-        }
-        host = field("IP do PC", prefs.getString("host", "192.168.0.10")!!, InputType.TYPE_CLASS_PHONE, 420)
-        camera = field("Câmera nº", prefs.getString("camera", "1")!!, InputType.TYPE_CLASS_NUMBER, 110)
-        bitrate = field("Mbps", prefs.getString("bitrate", "50")!!, InputType.TYPE_CLASS_NUMBER, 140)
-        latency = field("Buffer SRT (ms)", prefs.getString("latency", "40")!!, InputType.TYPE_CLASS_NUMBER, 140)
-        plugin = CheckBox(this).apply {
-            text = "Plugin OBS"
-            setTextColor(Color.WHITE)
-            isChecked = prefs.getBoolean("plugin", false)
-        }
-        button = action("Iniciar") { if (streamer == null) startStreaming() else stopStreaming() }
-        status = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            setShadowLayer(4f, 0f, 0f, Color.BLACK)
-        }
-
         image = ImageSettings.load(prefs)
-        imagePanel = ImagePanel(this, image) {
-            image.save(prefs)
-            streamer?.updateImage()
-        }.apply { visibility = View.GONE }
-
-        quality = Spinner(this)
-        lensRow = LinearLayout(this)
-
-        val connection = LinearLayout(this).apply {
-            listOf(host, camera, bitrate, latency, plugin, button).forEach { addView(it) }
-        }
-        val picture = LinearLayout(this).apply {
-            addView(quality)
-            addView(lensRow)
-            addView(action("Imagem") {
-                imagePanel.visibility = if (imagePanel.visibility == View.GONE) View.VISIBLE else View.GONE
-            })
-            addView(action("Diagnóstico", ::showReport))
-        }
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 24, 48, 24)
-            setBackgroundColor(0x66000000)
-            addView(status)
-            addView(picture)
-            addView(connection)
-        }
-        setContentView(FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-            addView(surfaceView)
-            addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
-            addView(imagePanel, FrameLayout.LayoutParams(820, -1, Gravity.END).apply { bottomMargin = 360 })
-        })
-
+        setContentView(buildScreen())
         loadDevice()
 
         val missing = listOf(Manifest.permission.CAMERA, "android.permission.ACCESS_LOCAL_NETWORK")
@@ -128,29 +92,280 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 1)
     }
 
+    private fun buildScreen(): View {
+        surfaceView = SurfaceView(this).apply {
+            holder.setFixedSize(1920, 1080)
+            holder.addCallback(this@MainActivity)
+        }
+        framing = FramingOverlay(this, ::tapPreview, ::releaseFocus).apply { grid = prefs.getBoolean("grid", false) }
+        val stage = StageLayout(this).apply {
+            addView(surfaceView)
+            addView(framing)
+        }
+
+        status = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setShadowLayer(6f, 0f, 0f, Color.BLACK)
+        }
+        lensRow = LinearLayout(this)
+
+        gridButton = Ui.tile(this, R.drawable.ic_grid, "Grade") {
+            framing.grid = !framing.grid
+            prefs.edit().putBoolean("grid", framing.grid).apply()
+            Ui.setSelected(gridButton, framing.grid)
+        }
+        Ui.setSelected(gridButton, framing.grid)
+        val darkButton = Ui.tile(this, R.drawable.ic_dark, "Tela preta") { setBlackout(true) }
+        startButton = Ui.tile(this, R.drawable.ic_play, "Iniciar") {
+            if (live) stopLive() else goLive()
+        }
+        imageButton = Ui.tile(this, R.drawable.ic_tune, "Imagem") { togglePanel(imagePanel) }
+        settingsButton = Ui.tile(this, R.drawable.ic_settings, "Ajustes") { togglePanel(settingsPanel) }
+        leftBar = column(gridButton, darkButton)
+        rightBar = column(startButton, imageButton, settingsButton)
+
+        imagePanel = ImagePanel(this, image) {
+            image.save(prefs)
+            if (image.manualFocus) framing.focus = null
+            streamer?.updateImage()
+        }.apply { visibility = View.GONE }
+        settingsPanel = buildSettings().apply { visibility = View.GONE }
+        blackout = buildBlackout()
+
+        val edge = Ui.dp(this, 10)
+        fun place(width: Int, height: Int, gravity: Int, left: Int = 0, right: Int = 0) =
+            FrameLayout.LayoutParams(width, height, gravity).apply { setMargins(left, edge, right, edge) }
+
+        val bar = Ui.dp(this, 68) + 2 * edge
+        return FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(stage, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+            addView(status, place(-2, -2, Gravity.TOP or Gravity.START, left = bar))
+            addView(lensRow, place(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+            addView(leftBar, place(-2, -2, Gravity.CENTER_VERTICAL or Gravity.START, left = edge))
+            addView(rightBar, place(-2, -2, Gravity.CENTER_VERTICAL or Gravity.END, right = edge))
+            val panelWidth = Ui.dp(context, 300)
+            addView(imagePanel, place(panelWidth, -1, Gravity.END, right = bar))
+            addView(settingsPanel, place(panelWidth, -1, Gravity.END, right = bar))
+            addView(blackout, FrameLayout.LayoutParams(-1, -1))
+        }
+    }
+
+    private fun column(vararg views: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        views.forEach { view ->
+            addView(view, LinearLayout.LayoutParams(-2, -2).apply { topMargin = Ui.dp(context, 10) })
+        }
+    }
+
+    /** Conexão, qualidade e diagnóstico: o que se ajusta antes de entrar no ar. */
+    private fun buildSettings(): ScrollView {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = Ui.dp(context, 14)
+            setPadding(pad, 0, pad, pad)
+        }
+        fun field(title: String, key: String, fallback: String, type: Int) = EditText(this).apply {
+            setText(prefs.getString(key, fallback))
+            inputType = type
+            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
+            setTextColor(Color.WHITE)
+            content.addView(Ui.caption(context, title))
+            content.addView(this)
+        }
+
+        content.addView(Ui.caption(this, "Resolução e quadros"))
+        resolution = Spinner(this)
+        content.addView(resolution)
+        content.addView(Ui.caption(this, "Codec"))
+        codec = Spinner(this)
+        content.addView(codec)
+        content.addView(Ui.caption(this,
+            if (DeviceCaps.hasHardwareAv1()) "AV1: o app ainda não envia." else "AV1: este aparelho não codifica."))
+        pluginMode = prefs.getBoolean("plugin", false)
+        content.addView(Ui.caption(this, "Envio"))
+        // Cada modo mostra só os campos que usa.
+        val pluginOnly = mutableListOf<View>()
+        val srtOnly = mutableListOf<View>()
+        fun showModeFields() {
+            pluginOnly.forEach { it.visibility = if (pluginMode) View.VISIBLE else View.GONE }
+            srtOnly.forEach { it.visibility = if (pluginMode) View.GONE else View.VISIBLE }
+        }
+        content.addView(Ui.pillToggle(this, listOf("Plugin OBS", "SRT"), if (pluginMode) 0 else 1) {
+            pluginMode = it == 0
+            prefs.edit().putBoolean("plugin", pluginMode).apply()
+            showModeFields()
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 6) })
+        host = field("IP do PC", "host", "192.168.0.10", InputType.TYPE_CLASS_PHONE)
+        bitrate = field("Bitrate (Mbps)", "bitrate", "50", InputType.TYPE_CLASS_NUMBER)
+        var first = content.childCount
+        camera = field("Câmera nº (várias câmeras)", "camera", "1", InputType.TYPE_CLASS_NUMBER)
+        for (i in first until content.childCount) pluginOnly.add(content.getChildAt(i))
+        first = content.childCount
+        latency = field("Buffer SRT (ms)", "latency", "40", InputType.TYPE_CLASS_NUMBER)
+        for (i in first until content.childCount) srtOnly.add(content.getChildAt(i))
+        showModeFields()
+        content.addView(Ui.tile(this, R.drawable.ic_settings, "Diagnóstico", ::showReport),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 14) })
+
+        return ScrollView(this).apply {
+            background = Ui.rounded(context, Ui.PANEL)
+            addView(content)
+        }
+    }
+
+    /** Cobre a prévia e baixa o brilho; o envio continua. Dois toques para voltar. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildBlackout() = TextView(this).apply {
+        setBackgroundColor(Color.BLACK)
+        setTextColor(0xFF6B6E75.toInt())
+        gravity = Gravity.CENTER
+        visibility = View.GONE
+        val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
+                showBlackoutHint()
+                return true
+            }
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                setBlackout(false)
+                return true
+            }
+        })
+        setOnTouchListener { _, event -> gestures.onTouchEvent(event) }
+    }
+
+    private val clearHint = Runnable { blackout.text = "" }
+
+    private fun showBlackoutHint() {
+        blackout.text = "Toque duas vezes para voltar"
+        blackout.removeCallbacks(clearHint)
+        blackout.postDelayed(clearHint, 2500)
+    }
+
+    private fun setBlackout(on: Boolean) {
+        blackout.visibility = if (on) View.VISIBLE else View.GONE
+        window.attributes = window.attributes.apply {
+            screenBrightness = if (on) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+        if (on) showBlackoutHint()
+    }
+
+    private fun togglePanel(panel: View) {
+        val open = panel.visibility != View.VISIBLE
+        imagePanel.visibility = View.GONE
+        settingsPanel.visibility = View.GONE
+        if (open) panel.visibility = View.VISIBLE
+        Ui.setSelected(imageButton, imagePanel.visibility == View.VISIBLE)
+        Ui.setSelected(settingsButton, settingsPanel.visibility == View.VISIBLE)
+        scheduleHide()
+    }
+
+    private val panelOpen get() = imagePanel.visibility == View.VISIBLE || settingsPanel.visibility == View.VISIBLE
+
+    /** Durante o envio, os botões somem depois de alguns segundos sem toque. */
+    private fun scheduleHide() {
+        val view = surfaceView
+        view.removeCallbacks(hideControls)
+        if (live && !panelOpen) view.postDelayed(hideControls, 6000)
+    }
+
+    private fun setControlsHidden(hidden: Boolean) {
+        controlsHidden = hidden
+        val visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+        listOf(leftBar, rightBar, lensRow).forEach { it.visibility = visibility }
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            // Com os botões escondidos, o primeiro toque só os traz de volta, sem mexer no foco.
+            tapOnlyReveals = controlsHidden
+            if (controlsHidden) setControlsHidden(false)
+            scheduleHide()
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    private fun tapPreview(x: Float, y: Float) {
+        if (tapOnlyReveals) return
+        if (panelOpen) return togglePanel(if (imagePanel.visibility == View.VISIBLE) imagePanel else settingsPanel)
+        val current = streamer ?: return
+        val caps = currentCaps() ?: return
+        if (!caps.canTapFocus) return
+        if (image.manualFocus) {
+            showNote("Foco manual ligado: mude em Imagem para focar com o toque")
+            return
+        }
+        // A imagem pode estar girada ou espelhada em relação ao sensor.
+        val degrees = when (display?.rotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        val front = !caps.isBack
+        val turn = (caps.sensorOrientation + (if (front) degrees else -degrees) + 360) % 360
+        var sensorX = if (front) 1 - x else x
+        var sensorY = y
+        if (turn == 180) {
+            sensorX = 1 - sensorX
+            sensorY = 1 - sensorY
+        }
+        framing.focus = x to y
+        current.focusAt(sensorX, sensorY)
+    }
+
+    private fun releaseFocus() {
+        if (tapOnlyReveals || framing.focus == null) return
+        framing.focus = null
+        streamer?.releaseFocus()
+    }
+
     /** Monta as escolhas de qualidade com o que este aparelho aceita. */
     private fun loadDevice() {
         profiles = DeviceCaps.profiles(this)
         if (profiles.isEmpty()) {
-            status.text = "Nenhuma combinação de câmera e codificador compatível. Veja o Diagnóstico."
+            showStatus("Nenhuma combinação de câmera e codificador compatível. Veja o Diagnóstico.")
             return
         }
         // Os medidores em tools/ forçam a qualidade com --es qualidade h264-2160p30.
         val wanted = intent.getStringExtra("qualidade") ?: prefs.getString("quality", null)
         selectProfile(profiles.firstOrNull { it.id == wanted } ?: profiles.first())
+        showQualityMenus()
+    }
 
-        quality.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
-            profiles.map { it.toString() })
-        quality.setSelection(profiles.indexOf(profile))
-        quality.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+    /** Dois menus: resolução e, para ela, os codecs que o aparelho aceita. */
+    private fun showQualityMenus() {
+        val current = profile ?: return
+        val resolutions = profiles.map { it.resolution }.distinct()
+        fill(resolution, resolutions, resolutions.indexOf(current.resolution)) { position ->
+            val options = profiles.filter { it.resolution == resolutions[position] }
+            changeProfile(options.firstOrNull { it.codec == profile?.codec } ?: options.first())
+        }
+        val codecs = profiles.filter { it.resolution == current.resolution }
+        val names = codecs.map { if (it.codec == Codec.HEVC) "HEVC (H.265)" else "H.264" }
+        fill(codec, names, codecs.indexOf(current)) { position -> changeProfile(codecs[position]) }
+    }
+
+    private fun fill(spinner: Spinner, items: List<String>, selected: Int, onChoose: (Int) -> Unit) {
+        spinner.onItemSelectedListener = null
+        spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
+        spinner.setSelection(selected)
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>, view: View?, position: Int, id: Long) {
-                val chosen = profiles[position]
-                if (chosen == profile) return
-                prefs.edit().putString("quality", chosen.id).apply()
-                restartAfter { selectProfile(chosen) }
+                if (position != selected) onChoose(position)
             }
             override fun onNothingSelected(parent: AdapterView<*>) = Unit
         }
+    }
+
+    private fun changeProfile(chosen: Profile) {
+        if (chosen == profile) return
+        prefs.edit().putString("quality", chosen.id).apply()
+        reopenAfter { selectProfile(chosen) }
+        // Depois que o menu terminar de tratar a escolha.
+        surfaceView.post { showQualityMenus() }
     }
 
     private fun selectProfile(chosen: Profile) {
@@ -158,7 +373,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         lenses = DeviceCaps.lenses(this, chosen)
         val wanted = prefs.getString("lens", null)
         lens = lenses.firstOrNull { it.id == wanted } ?: lenses.firstOrNull { it.label == "1x" }
-        status.text = chosen.toString()
+        showIdle()
         showLenses()
         showControls()
     }
@@ -167,12 +382,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         lensRow.removeAllViews()
         if (lenses.size < 2) return
         lenses.forEach { option ->
-            lensRow.addView(Button(this).apply {
+            val pill = TextView(this).apply {
                 text = option.label
-                minWidth = 0
-                alpha = if (option == lens) 1f else 0.5f
+                textSize = 13f
+                gravity = Gravity.CENTER
+                minWidth = Ui.dp(context, 48)
+                val pad = Ui.dp(context, 10)
+                setPadding(pad, pad, pad, pad)
+                isClickable = true
                 setOnClickListener { selectLens(option) }
-            })
+            }
+            Ui.setSelected(pill, option == lens)
+            lensRow.addView(pill, LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.dp(this@MainActivity, 8) })
         }
     }
 
@@ -180,13 +401,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val previous = lens ?: return
         if (chosen == previous) return
         prefs.edit().putString("lens", chosen.id).apply()
+        framing.focus = null
         // Mesma câmera: o zoom muda ao vivo. Outra câmera: é preciso reabrir.
         if (chosen.cameraId == previous.cameraId) {
             lens = chosen
             streamer?.setZoom(chosen)
             showLenses()
         } else {
-            restartAfter {
+            reopenAfter {
                 lens = chosen
                 showLenses()
                 showControls()
@@ -194,90 +416,215 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun currentCaps() = DeviceCaps.cameras(this).firstOrNull { it.id == lens?.cameraId }
+
     private fun showControls() {
         val current = profile ?: return
-        val caps = DeviceCaps.cameras(this).firstOrNull { it.id == lens?.cameraId } ?: return
+        val caps = currentCaps() ?: return
         imagePanel.show(caps, current.fps)
     }
 
-    private fun restartAfter(change: () -> Unit) {
-        val running = streamer != null
-        stopStreaming()
-        change()
-        // Dá tempo de a câmera fechar antes de abrir de novo.
-        if (running) surfaceView.postDelayed({ if (streamer == null) startStreaming() }, 500)
+    private fun showIdle() {
+        showStatus("$profile  ·  pronto")
     }
 
+    /** Mudança que exige reabrir a câmera; se estava no ar, volta ao ar. */
+    private fun reopenAfter(change: () -> Unit) {
+        val wasLive = live
+        closeCamera()
+        change()
+        // Dá tempo de a câmera fechar antes de abrir de novo.
+        surfaceView.postDelayed({
+            openCamera()
+            if (wasLive) goLive()
+        }, 500)
+    }
+
+    /** Aviso passageiro: fica alguns segundos antes de o estado do envio voltar. */
+    private fun showNote(message: String) {
+        noteUntil = SystemClock.uptimeMillis() + 3000
+        showStatus(message)
+        // Parado, nenhum estado de envio vem substituir o aviso.
+        status.postDelayed({ if (!live && SystemClock.uptimeMillis() >= noteUntil) showIdle() }, 3100)
+    }
+
+    /** Ponto branco quando está tudo certo, âmbar quando não. */
+    private fun showStatus(message: String) {
+        val text = SpannableString("●  $message")
+        val fine = message.startsWith("Conectado") && !message.contains("sem relógio") || message.endsWith("pronto")
+        text.setSpan(ForegroundColorSpan(if (fine) Color.WHITE else Ui.WARNING), 0, 1, 0)
+        status.text = text
+    }
+
+    /** Mostra o diagnóstico legível e oferece aplicar a recomendação. */
     private fun showReport() {
-        val report = DeviceCaps.report(this)
-        report.lines().forEach { Log.i("PonteCam", "diagnostico: $it") }
-        AlertDialog.Builder(this)
-            .setTitle("Diagnóstico do aparelho")
-            .setMessage(report)
-            .setPositiveButton("Compartilhar") { _, _ ->
-                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report)
+        val summary = DeviceCaps.summary(this)
+        val technical = DeviceCaps.report(this)
+        technical.lines().forEach { Log.i("PonteCam", "diagnostico: $it") }
+        // Linhas em maiúsculas são títulos.
+        val styled = SpannableStringBuilder()
+        summary.lines().forEach { line ->
+            val start = styled.length
+            styled.append(line).append('\n')
+            if (line.length > 3 && line == line.uppercase() && line.any { it.isLetter() }) {
+                styled.setSpan(StyleSpan(Typeface.BOLD), start, styled.length, 0)
+                styled.setSpan(ForegroundColorSpan(Ui.WARNING), start, styled.length, 0)
+            }
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Diagnóstico")
+            .setMessage(styled)
+            .setNeutralButton("Compartilhar") { _, _ ->
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, "$summary\n\n--- Detalhes técnicos ---\n$technical")
                 startActivity(Intent.createChooser(send, "Enviar diagnóstico"))
             }
             .setNegativeButton("Fechar", null)
-            .show()
+        profiles.firstOrNull()?.let { best ->
+            dialog.setPositiveButton("Usar recomendado") { _, _ -> useRecommended(best) }
+        }
+        dialog.show()
     }
 
-    private fun startStreaming() {
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            status.text = "Libere a permissão da câmera"
+    private fun useRecommended(best: Profile) {
+        bitrate.setText(DeviceCaps.recommendedMbps(best).toString())
+        prefs.edit().putString("quality", best.id).putString("bitrate", bitrate.text.toString()).apply()
+        reopenAfter {
+            selectProfile(best)
+            showQualityMenus()
+        }
+    }
+
+    private val hasCameraPermission
+        get() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    private fun wantedBitrate() = (bitrate.text.toString().toIntOrNull() ?: 50).coerceIn(5, 100) * 1_000_000
+
+    /** Abre a câmera para a prévia, sem enviar nada. */
+    private fun openCamera() {
+        if (streamer != null || !surfaceReady || !hasCameraPermission) return
+        val currentProfile = profile ?: return
+        val currentLens = lens ?: return
+        streamer = Streamer(this, surfaceView.holder.surface, currentProfile, wantedBitrate(), currentLens, lenses, image) {
+            message -> runOnUiThread { showStatus(message) }
+        }.also {
+            it.onFocusFailed = {
+                runOnUiThread {
+                    framing.focus = null
+                    showNote("Não consegui focar aí: voltei ao automático")
+                }
+            }
+            it.open()
+        }
+    }
+
+    private fun closeCamera() {
+        stopLive()
+        streamer?.close()
+        streamer = null
+        framing.focus = null
+    }
+
+    private fun goLive() {
+        if (!hasCameraPermission) {
+            showStatus("Libere a permissão da câmera")
             return
         }
         val address = host.text.toString().trim()
-        if (address.isEmpty() || !surfaceReady) {
-            status.text = "Informe o IP do PC"
+        if (address.isEmpty()) {
+            showStatus("Informe o IP do PC em Ajustes")
             return
         }
-        val currentProfile = profile ?: return
-        val currentLens = lens ?: return
-        val mbps = (bitrate.text.toString().toIntOrNull() ?: 50).coerceIn(5, 100)
         val buffer = (latency.text.toString().toIntOrNull() ?: 40).coerceIn(10, 2000)
         // Cada celular usa uma porta: câmera 1 = 9002, câmera 2 = 9003...
         val number = (camera.text.toString().toIntOrNull() ?: 1).coerceIn(1, 8)
         prefs.edit()
             .putString("camera", number.toString())
             .putString("host", address)
-            .putString("bitrate", mbps.toString())
+            .putString("bitrate", (wantedBitrate() / 1_000_000).toString())
             .putString("latency", buffer.toString())
-            .putBoolean("plugin", plugin.isChecked)
             .apply()
 
-        streamer = Streamer(this, surfaceView.holder.surface, address, 9000, mbps * 1_000_000,
-            buffer,
-            // Os medidores em tools/ forçam o modo com --ez plugin.
-            intent.getBooleanExtra("plugin", plugin.isChecked),
-            9001 + number,
-            currentProfile, currentLens, lenses,
-            image,
-        ) { message ->
-            runOnUiThread { status.text = message }
-        }.also { it.start() }
-        button.text = "Parar"
+        // Bitrate mudou desde que a câmera abriu: o codificador precisa ser recriado.
+        val open = streamer
+        if (open != null && open.bitrate != minOf(wantedBitrate(), profile?.maxBitrate ?: 0)) {
+            open.close()
+            streamer = null
+            surfaceView.postDelayed(::goLive, 500)
+            return
+        }
+        openCamera()
+        val current = streamer ?: return
+
+        // Os medidores em tools/ forçam o modo com --ez plugin.
+        val link = Link(address, intent.getBooleanExtra("plugin", pluginMode), 9001 + number, 9000, buffer)
+        // Avisos de um envio já encerrado não podem sobrescrever o estado atual.
+        val session = ++sessions
+        live = true
+        current.goLive(link) { message ->
+            runOnUiThread {
+                if (session == sessions && SystemClock.uptimeMillis() >= noteUntil) showStatus(message)
+            }
+        }
+        showStartButton(running = true)
+        if (settingsPanel.visibility == View.VISIBLE) togglePanel(settingsPanel) else scheduleHide()
     }
 
-    private fun stopStreaming() {
-        streamer?.stop()
-        streamer = null
-        button.text = "Iniciar"
+    private fun stopLive() {
+        val wasLive = live
+        live = false
+        sessions++
+        noteUntil = 0
+        streamer?.goOffline()
+        showStartButton(running = false)
+        setControlsHidden(false)
+        scheduleHide()
+        if (wasLive) showIdle()
+    }
+
+    private fun showStartButton(running: Boolean) {
+        startButton.text = if (running) "Parar" else "Iniciar"
+        startButton.setCompoundDrawablesWithIntrinsicBounds(
+            0, if (running) R.drawable.ic_stop else R.drawable.ic_play, 0, 0)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Tela cheia: as barras do sistema voltam por um instante ao deslizar da borda.
+        if (hasFocus) window.insetsController?.apply {
+            systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsets.Type.systemBars())
+        }
     }
 
     override fun onStop() {
         super.onStop()
-        stopStreaming()
+        setBlackout(false)
+        closeCamera()
+        // Voltar ao app é abrir de novo: as travas começam desligadas.
+        image.lockExposure = false
+        image.lockWhiteBalance = false
+        showControls()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        openCamera()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        openCamera()
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         surfaceReady = true
+        openCamera()
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         surfaceReady = false
-        stopStreaming()
+        closeCamera()
     }
 }

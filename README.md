@@ -19,7 +19,7 @@ Resultados em `docs/medicoes.md`; timecode em `docs/protocolo-tempo.md`.
 1. Instalar o Visual Studio Build Tools com a carga de trabalho C++.
 2. Com o OBS fechado: `powershell -ExecutionPolicy Bypass -File obs-plugin\compilar.ps1`
 3. No OBS, adicionar a fonte **PonteCam (celular)**. Não rodar o `receptor.py` junto.
-4. No app, marcar **Plugin OBS** e tocar em Iniciar.
+4. No app, em Ajustes, escolher **Plugin OBS** no seletor de envio e tocar em Iniciar.
 
 Protocolo em `docs/protocolo-video.md`.
 
@@ -34,7 +34,26 @@ foi testado.
 
 **App e plugin andam juntos:** o protocolo mudou na versão 2; ao atualizar um, atualize o outro.
 
-**Controles de imagem:** botão "Imagem" no app. Opções por avaliar em `docs/ideias-moblin.md`.
+**A tela:**
+
+- A **prévia fica sempre ligada**: dá para enquadrar, focar e ajustar antes de entrar no ar. Iniciar
+  só começa o envio, sem reabrir a câmera.
+- À direita, **Iniciar/Parar**, **Imagem** (controles da câmera) e **Ajustes** (resolução, codec,
+  seletor **Plugin OBS | SRT**, IP, bitrate, câmera nº no plugin ou buffer no SRT, e Diagnóstico, que
+  recomenda a melhor qualidade).
+- **Exposição:** automática; obturador fixo com ISO automático; ISO fixo com obturador automático; ou
+  manual. Nos dois do meio, quem ajusta é a própria câmera quando ela oferece isso (Android 16 em
+  diante); senão é o app, que mede o brilho escolhido pelo automático e o mantém ajustando só o outro
+  valor. O Diagnóstico diz qual dos dois vale no aparelho. O caminho pela câmera ainda não foi
+  testado em aparelho nenhum (o G86 não o oferece). As travas de exposição e de branco começam
+  desligadas sempre que o app é aberto. O que foi testado está em `docs/qa.md`.
+- À esquerda, **Grade** de enquadramento e **Tela preta** (cobre a prévia e baixa o brilho, sem parar
+  o envio; dois toques para voltar).
+- **Tocar na imagem** foca naquele ponto e trava; **toque longo** volta ao automático. Se a câmera não
+  conseguir focar ali, o app volta sozinho ao automático.
+- Durante o envio os botões somem depois de 6 s; o primeiro toque só os traz de volta.
+
+Nada disso aparece no vídeo enviado. Ideias de recursos em `docs/ideias-moblin.md`.
 
 ## Requisitos
 
