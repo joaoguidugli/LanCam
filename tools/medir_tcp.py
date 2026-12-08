@@ -1,7 +1,9 @@
 """Experimento: atraso com quadros direto por TCP (porta 9002), cada um precedido do tamanho.
 
 Uso: python medir_tcp.py [segundos]
+Com a variável PC_SALVAR=arquivo, grava o vídeo recebido (Annex-B) para conferência.
 """
+import os
 import socket
 import struct
 import sys
@@ -28,10 +30,20 @@ def medir(segundos):
     servidor.settimeout(30)
     conexao, _ = servidor.accept()
     amostras, inicio, recebidos = [], None, 0
+    salvar = open(os.environ["PC_SALVAR"], "wb") if os.environ.get("PC_SALVAR") else None
     try:
-        ler(conexao, 4)  # "PCV1"
+        ler(conexao, 4)  # "PCV2"
         while True:
-            quadro = ler(conexao, struct.unpack(">I", ler(conexao, 4))[0])
+            mensagem = ler(conexao, struct.unpack(">I", ler(conexao, 4))[0])
+            tipo, quadro = mensagem[0], mensagem[1:]
+            if tipo == 1:
+                print("apresentação:", quadro.decode())
+                resposta = b'\x81{"protocolo":2}'
+                conexao.sendall(struct.pack(">I", len(resposta)) + resposta)
+            if tipo != 2:
+                continue
+            if salvar:
+                salvar.write(quadro)
             agora = time.time_ns() // 1000
             inicio = inicio or agora
             decorrido = agora - inicio
@@ -47,6 +59,8 @@ def medir(segundos):
     except ConnectionError:
         pass
     conexao.close()
+    if salvar:
+        salvar.close()
     print(f"bitrate recebido: {recebidos * 8 / segundos / 1e6:.1f} Mbps")
     return amostras
 

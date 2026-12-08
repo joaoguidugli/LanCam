@@ -1,11 +1,10 @@
 package br.pontecam
 
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.TimeZone
 import kotlin.math.abs
 
-/** Timecode SMPTE de um quadro: hora do dia, 30 fps, non-drop. */
+/** Timecode SMPTE de um quadro: hora do dia, non-drop. */
 data class Timecode(val hours: Int, val minutes: Int, val seconds: Int, val frames: Int) {
     override fun toString() = "%02d:%02d:%02d:%02d".format(hours, minutes, seconds, frames)
 }
@@ -39,71 +38,20 @@ class TimecodeClock(private val fps: Int) {
     }
 }
 
-/** SEI de prefixo HEVC com o timecode padrão e a hora de captura (docs/protocolo-tempo.md). */
+/** Dados da PonteCam no SEI "user data unregistered", iguais em qualquer codec. */
 object TimeSei {
 
-    /** Identifica os dados da PonteCam dentro do SEI "user data unregistered". */
     private val UUID = "PonteCam-tempo-1".toByteArray()
 
-    fun build(
-        tc: Timecode, frame: Int, monoUs: Long, utcUs: Long, pcUs: Long, rttUs: Long, encodedUs: Long,
-    ): ByteArray {
-        val data = ByteBuffer.allocate(16 + 36)
-            .put(UUID)
-            .putInt(frame)
-            .putLong(monoUs)
-            .putLong(utcUs)
-            .putLong(pcUs)
-            .putInt(rttUs.toInt())
-            .putInt(encodedUs.toInt())
-            .array()
-        val timeCode = timeCodePayload(tc)
-
-        val rbsp = ByteArrayOutputStream(80).apply {
-            write(136); write(timeCode.size); write(timeCode) // time_code
-            write(5); write(data.size); write(data)           // user_data_unregistered
-            write(0x80)
-        }.toByteArray()
-
-        val out = ByteArrayOutputStream(96)
-        out.write(byteArrayOf(0, 0, 0, 1, 0x4E, 0x01))
-        var zeros = 0
-        for (b in rbsp) {
-            val v = b.toInt() and 0xFF
-            if (zeros >= 2 && v <= 3) {
-                out.write(3)
-                zeros = 0
-            }
-            out.write(v)
-            zeros = if (v == 0) zeros + 1 else 0
-        }
-        return out.toByteArray()
-    }
-
-    /** Sintaxe time_code() da ITU-T H.265, D.2.27. */
-    private fun timeCodePayload(tc: Timecode): ByteArray {
-        var bits = 0L
-        var count = 0
-        fun put(value: Int, size: Int) {
-            bits = (bits shl size) or value.toLong()
-            count += size
-        }
-        put(1, 2)            // num_clock_ts
-        put(1, 1)            // clock_timestamp_flag
-        put(0, 1)            // units_field_based_flag
-        put(0, 5)            // counting_type: non-drop
-        put(1, 1)            // full_timestamp_flag
-        put(0, 1)            // discontinuity_flag
-        put(0, 1)            // cnt_dropped_flag
-        put(tc.frames, 9)
-        put(tc.seconds, 6)
-        put(tc.minutes, 6)
-        put(tc.hours, 5)
-        put(0, 5)            // time_offset_length
-        if (count % 8 != 0) {
-            put(1, 1)
-            put(0, (8 - count % 8) % 8)
-        }
-        return ByteArray(count / 8) { (bits ushr (count - 8 * (it + 1))).toByte() }
-    }
+    fun userData(
+        frame: Int, monoUs: Long, utcUs: Long, pcUs: Long, rttUs: Long, encodedUs: Long,
+    ): ByteArray = ByteBuffer.allocate(16 + 36)
+        .put(UUID)
+        .putInt(frame)
+        .putLong(monoUs)
+        .putLong(utcUs)
+        .putLong(pcUs)
+        .putInt(rttUs.toInt())
+        .putInt(encodedUs.toInt())
+        .array()
 }

@@ -1,5 +1,5 @@
-// Fonte "PonteCam" para o OBS: recebe o G86 por TCP, decodifica HEVC por hardware com baixo
-// atraso, mostra sem fila e (opcionalmente) ajusta o atraso de uma fonte de áudio.
+// Fonte "PonteCam" para o OBS: recebe o celular por TCP, decodifica HEVC ou H.264 por hardware com
+// baixo atraso, mostra sem fila e (opcionalmente) ajusta o atraso de uma fonte de áudio.
 // Protocolos: docs/protocolo-video.md e docs/protocolo-tempo.md.
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -33,6 +33,10 @@ constexpr uint16_t VIDEO_PORT = 9002;
 constexpr uint16_t CLOCK_PORT = 9001;
 constexpr uint32_t MAX_FRAME = 8 * 1024 * 1024;
 const char UUID[] = "PonteCam-tempo-1";
+// Tipos de mensagem do protocolo de vídeo.
+constexpr uint8_t MSG_HELLO = 1;
+constexpr uint8_t MSG_VIDEO = 2;
+constexpr uint8_t MSG_WELCOME = 0x81;
 
 struct PonteCam {
 	obs_source_t *source = nullptr;
@@ -151,12 +155,12 @@ AVPixelFormat chooseFormat(AVCodecContext *, const AVPixelFormat *formats)
 	return formats[0];
 }
 
-bool openDecoder(PonteCam *cam)
+bool openDecoder(PonteCam *cam, AVCodecID id)
 {
-	const AVCodec *hevc = avcodec_find_decoder(AV_CODEC_ID_HEVC);
-	if (!hevc)
+	const AVCodec *decoder = avcodec_find_decoder(id);
+	if (!decoder)
 		return false;
-	cam->codec = avcodec_alloc_context3(hevc);
+	cam->codec = avcodec_alloc_context3(decoder);
 	cam->codec->flags |= AV_CODEC_FLAG_LOW_DELAY;
 	cam->codec->thread_count = 1;
 	if (av_hwdevice_ctx_create(&cam->device, AV_HWDEVICE_TYPE_D3D11VA, nullptr, nullptr, 0) == 0) {
@@ -166,7 +170,7 @@ bool openDecoder(PonteCam *cam)
 	cam->frame = av_frame_alloc();
 	cam->copy = av_frame_alloc();
 	cam->packet = av_packet_alloc();
-	return avcodec_open2(cam->codec, hevc, nullptr) == 0;
+	return avcodec_open2(cam->codec, decoder, nullptr) == 0;
 }
 
 void closeDecoder(PonteCam *cam)
@@ -287,6 +291,62 @@ bool readAll(SOCKET s, uint8_t *buffer, uint32_t size)
 	return true;
 }
 
+// Uma mensagem do protocolo: [u32 tamanho][u8 tipo][conteúdo]. O buffer sobra com folga para o FFmpeg.
+bool readMessage(SOCKET s, uint8_t &type, std::vector<uint8_t> &data, uint32_t &size)
+{
+	uint8_t header[5];
+	if (!readAll(s, header, 5))
+		return false;
+	uint32_t total = uint32_t(readBigEndian(header, 4));
+	if (total == 0 || total > MAX_FRAME)
+		return false;
+	type = header[4];
+	size = total - 1;
+	data.assign(size_t(size) + AV_INPUT_BUFFER_PADDING_SIZE, 0);
+	return readAll(s, data.data(), size);
+}
+
+void sendMessage(SOCKET s, uint8_t type, const std::string &payload)
+{
+	std::string message;
+	uint32_t total = uint32_t(payload.size()) + 1;
+	for (int i = 0; i < 4; i++)
+		message += char(total >> (24 - 8 * i));
+	message += char(type);
+	message += payload;
+	send(s, message.data(), int(message.size()), 0);
+}
+
+// Lê a apresentação do celular, abre o decodificador certo e responde.
+bool handshake(PonteCam *cam, std::vector<uint8_t> &data)
+{
+	uint8_t magic[4];
+	uint8_t type = 0;
+	uint32_t size = 0;
+	if (!readAll(cam->client, magic, 4) || memcmp(magic, "PCV2", 4) != 0) {
+		LOG(LOG_WARNING, "app desatualizado ou conexão desconhecida; atualize o app e o plugin juntos");
+		return false;
+	}
+	if (!readMessage(cam->client, type, data, size) || type != MSG_HELLO)
+		return false;
+
+	obs_data_t *hello = obs_data_create_from_json(reinterpret_cast<const char *>(data.data()));
+	if (!hello)
+		return false;
+	std::string codec = obs_data_get_string(hello, "codec");
+	LOG(LOG_INFO, "celular conectado: %s, %s %lldx%lld a %lld fps", obs_data_get_string(hello, "modelo"),
+	    codec.c_str(), obs_data_get_int(hello, "largura"), obs_data_get_int(hello, "altura"),
+	    obs_data_get_int(hello, "fps"));
+	obs_data_release(hello);
+
+	if (codec != "hevc" && codec != "h264") {
+		LOG(LOG_ERROR, "codec desconhecido: %s", codec.c_str());
+		return false;
+	}
+	sendMessage(cam->client, MSG_WELCOME, "{\"protocolo\":2}");
+	return openDecoder(cam, codec == "hevc" ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
+}
+
 void videoLoop(PonteCam *cam)
 {
 	cam->listener = openSocket(SOCK_STREAM, cam->port);
@@ -297,17 +357,12 @@ void videoLoop(PonteCam *cam)
 		cam->client = accept(cam->listener, nullptr, nullptr);
 		if (cam->client == INVALID_SOCKET)
 			continue;
-		uint8_t header[4];
-		if (readAll(cam->client, header, 4) && memcmp(header, "PCV1", 4) == 0 && openDecoder(cam)) {
-			LOG(LOG_INFO, "celular conectado");
-			while (cam->running && readAll(cam->client, header, 4)) {
-				uint32_t size = uint32_t(readBigEndian(header, 4));
-				if (size == 0 || size > MAX_FRAME)
-					break;
-				data.assign(size + AV_INPUT_BUFFER_PADDING_SIZE, 0);
-				if (!readAll(cam->client, data.data(), size))
-					break;
-				decode(cam, data, size);
+		if (handshake(cam, data)) {
+			uint8_t type = 0;
+			uint32_t size = 0;
+			while (cam->running && readMessage(cam->client, type, data, size)) {
+				if (type == MSG_VIDEO)
+					decode(cam, data, size);
 			}
 			LOG(LOG_INFO, "celular desconectado");
 		}

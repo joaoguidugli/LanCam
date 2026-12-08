@@ -5,6 +5,7 @@ Depois toque em Iniciar no app.
 
 Inclui câmera, codificador, rede, buffer SRT e a separação do MPEG-TS pelo FFmpeg.
 Não inclui decodificação, composição do OBS nem o monitor.
+Variáveis: PC_BUFFER_MS (buffer SRT), PC_CODEC=h264 (padrão hevc), PC_SALVAR=arquivo.
 """
 import os
 import statistics
@@ -26,18 +27,21 @@ def medir(segundos):
         "ffmpeg", "-hide_banner", "-loglevel", "error",
         "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "500000", "-analyzeduration", "0",
         "-i", f"srt://0.0.0.0:9000?mode=listener&latency={int(os.environ.get('PC_BUFFER_MS', 40)) * 1000}",
-        "-map", "0:v:0", "-c", "copy", "-flush_packets", "1", "-f", "hevc", "-",
+        "-map", "0:v:0", "-c", "copy", "-flush_packets", "1", "-f", os.environ.get("PC_CODEC", "hevc"), "-",
     ], stdout=subprocess.PIPE)
     print("Esperando o app. Toque em Iniciar.", flush=True)
 
     amostras, resto, inicio = [], b"", None
     recebidos = 0
+    salvar = open(os.environ["PC_SALVAR"], "wb") if os.environ.get("PC_SALVAR") else None
     while True:
         bloco = ffmpeg.stdout.read1(1 << 20)
         agora = time.time_ns() // 1000
         if not bloco:
             break
         inicio = inicio or agora
+        if salvar:
+            salvar.write(bloco)
         dados = resto + bloco
         if agora - inicio > AQUECIMENTO * 1_000_000:
             recebidos += len(bloco)

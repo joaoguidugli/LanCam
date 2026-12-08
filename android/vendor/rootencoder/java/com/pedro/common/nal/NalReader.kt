@@ -66,7 +66,8 @@ object NalReader {
     return when (codec) {
       VideoCodec.H264 -> {
         val type = (nal.get(0) and 0x1F).toInt()
-        !(type == H264_SEI || type == H264_AUD ||
+        // PonteCam: mantém o SEI, onde vão o timecode SMPTE (pic_timing) e a hora de captura.
+        !(type == H264_AUD ||
             (shouldDiscardVideoInfo && (type == H264_SPS || type == H264_PPS)))
       }
       VideoCodec.H265 -> {

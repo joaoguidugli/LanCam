@@ -1,15 +1,18 @@
 package br.pontecam
 
+import android.util.Log
+import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.LinkedBlockingQueue
 import kotlin.concurrent.thread
 
-/** Envio direto ao plugin do OBS por TCP (docs/protocolo-video.md), com reconexão. */
+/** Ligação com o plugin do OBS por TCP, nos dois sentidos (docs/protocolo-video.md). */
 class DirectSender(
     private val host: String,
     private val port: Int,
+    private val hello: () -> String,
     private val requestKeyFrame: () -> Unit,
     private val onState: (connected: Boolean, message: String) -> Unit,
 ) {
@@ -34,16 +37,15 @@ class DirectSender(
                         s.tcpNoDelay = true
                         s.connect(InetSocketAddress(host, port), 2000)
                         val out = DataOutputStream(s.getOutputStream())
-                        out.write("PCV1".toByteArray())
+                        out.write("PCV2".toByteArray())
+                        write(out, HELLO, hello().toByteArray())
+                        listen(s)
                         queue.clear()
                         waitingKey = true
                         requestKeyFrame()
                         onState(true, "Conectado ao plugin")
                         while (running) {
-                            val frame = queue.take()
-                            out.writeInt(frame.size)
-                            out.write(frame)
-                            out.flush()
+                            write(out, VIDEO, queue.take())
                             sent++
                         }
                     }
@@ -52,6 +54,29 @@ class DirectSender(
                 }
                 socket = null
                 if (running) runCatching { Thread.sleep(1000) }
+            }
+        }
+    }
+
+    private fun write(out: DataOutputStream, type: Int, payload: ByteArray) {
+        out.writeInt(payload.size + 1)
+        out.writeByte(type)
+        out.write(payload)
+        out.flush()
+    }
+
+    /** Mensagens do PC. Hoje só a apresentação do plugin; os comandos entram por aqui. */
+    private fun listen(s: Socket) {
+        thread(name = "recebe-plugin") {
+            runCatching {
+                val input = DataInputStream(s.getInputStream())
+                while (running) {
+                    val size = input.readInt()
+                    if (size < 1 || size > 65536) break
+                    val type = input.readUnsignedByte()
+                    val payload = ByteArray(size - 1).also { input.readFully(it) }
+                    if (type == WELCOME) Log.i("PonteCam", "plugin: ${String(payload)}")
+                }
             }
         }
     }
@@ -77,5 +102,11 @@ class DirectSender(
         running = false
         runCatching { socket?.close() }
         worker?.interrupt()
+    }
+
+    private companion object {
+        const val HELLO = 1
+        const val VIDEO = 2
+        const val WELCOME = 0x81
     }
 }

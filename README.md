@@ -27,6 +27,13 @@ Protocolo em `docs/protocolo-video.md`.
 PonteCam por celular com o mesmo número (porta 9001 + número). O celular é quem procura o PC, então
 o plugin não precisa do IP dele. Testado com um celular só.
 
+**Outros aparelhos (Android 12 ou mais novo):** o app pergunta ao celular o que ele faz e monta a
+tela com isso: qualidade (4K30 HEVC de preferência), lentes sem perda e controles de imagem. O botão
+**Diagnóstico** mostra o relatório do aparelho, para compartilhar quando algo não aparecer. Só o G86
+foi testado.
+
+**App e plugin andam juntos:** o protocolo mudou na versão 2; ao atualizar um, atualize o outro.
+
 **Controles de imagem:** botão "Imagem" no app. Opções por avaliar em `docs/ideias-moblin.md`.
 
 ## Requisitos
