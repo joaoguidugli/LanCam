@@ -113,13 +113,13 @@ class Recorder(
     private fun open(captureUs: Long, timecode: Timecode, parameters: List<ByteArray>) {
         val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         // O timecode do primeiro quadro vai no nome: editores não leem o de dentro do vídeo.
-        val name = "PonteCam_cam${cameraNumber}_${date}_TC${timecode.toString().replace(':', '-')}.mp4"
+        val name = "LanCam_cam${cameraNumber}_${date}_TC${timecode.toString().replace(':', '-')}.mp4"
         val resolver = context.contentResolver
         // Sem IS_PENDING: se o app cair, o arquivo continua visível.
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/PonteCam")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/LanCam")
         }
         val created = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
             ?: error("não consegui criar o arquivo")

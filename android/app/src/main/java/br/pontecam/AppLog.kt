@@ -23,7 +23,7 @@ import java.util.concurrent.Executors
  */
 object AppLog {
     private const val TAG = "PonteCam"
-    private const val FOLDER = "PonteCam"
+    private const val FOLDER = "LanCam"
     private const val MAX_BYTES = 1_000_000L   // guarda este arquivo e o anterior
 
     @Volatile var enabled = false
@@ -126,7 +126,7 @@ object AppLog {
     }
 
     private fun header(context: Context) = buildString {
-        appendLine("===== PonteCam ${now("dd/MM/yyyy HH:mm:ss")} =====")
+        appendLine("===== LanCam ${now("dd/MM/yyyy HH:mm:ss")} =====")
         runCatching {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
             appendLine("app ${info.versionName}, instalado em ${format("dd/MM HH:mm", info.lastUpdateTime)}")
@@ -154,7 +154,7 @@ object AppLog {
         return uri
     }
 
-    private fun fileName(kind: String) = "pontecam-$kind-${now("yyyyMMdd-HHmmss")}.txt"
+    private fun fileName(kind: String) = "lancam-$kind-${now("yyyyMMdd-HHmmss")}.txt"
     private fun now(pattern: String) = format(pattern, System.currentTimeMillis())
     private fun format(pattern: String, time: Long) = SimpleDateFormat(pattern, Locale.ROOT).format(Date(time))
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PonteCam</title>
+<title>LanCam</title>
 <style>
 	:root { color-scheme: dark; }
 	* { box-sizing: border-box; }
@@ -32,9 +32,20 @@
 	select, input[type=range] { width: 100%; }
 	select { background: #373b47; color: inherit; border: 0; border-radius: 6px; padding: 5px; }
 	label.check { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+	#brand { display: flex; align-items: center; gap: 8px; margin: 0 0 8px 2px; font-size: 16px; }
+	#brand b { color: #38bdf8; }
 </style>
 </head>
 <body>
+<div id="brand"><svg width="28" height="28" viewBox="0 0 512 512" aria-hidden="true">
+	<rect width="512" height="512" rx="112" fill="#15171e"/>
+	<circle cx="236" cy="276" r="104" fill="none" stroke="#f4f5f8" stroke-width="34"/>
+	<circle cx="236" cy="276" r="44" fill="#38bdf8"/>
+	<g fill="none" stroke="#38bdf8" stroke-width="26" stroke-linecap="round">
+		<path d="M292 134A150 150 0 0 1 378 220"/>
+		<path d="M314 92A194 194 0 0 1 418 196" opacity=".6"/>
+	</g>
+</svg><span>Lan<b>Cam</b></span></div>
 <div id="empty">Carregando…</div>
 <div id="list"></div>
 <script>
@@ -209,7 +220,7 @@ async function refresh() {
 			}
 		}
 		empty.hidden = cameras.length > 0;
-		empty.textContent = "Nenhuma fonte \"PonteCam (celular)\" nas cenas.";
+		empty.textContent = "Nenhuma fonte \"LanCam (celular)\" nas cenas.";
 	} catch (error) {
 		empty.hidden = false;
 		empty.textContent = "Sem resposta do plugin. O OBS está aberto?";

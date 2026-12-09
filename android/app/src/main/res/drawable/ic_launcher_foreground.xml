@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- LanCam, "Sinal": lente transmitindo. Desenhado num quadro de 512, que ocupa os 72 visíveis dos 108. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:scaleX="0.140625" android:scaleY="0.140625" android:translateX="18" android:translateY="18">
+        <path android:pathData="M132,276a104,104 0 1,0 208,0a104,104 0 1,0 -208,0z"
+            android:strokeColor="#F4F5F8" android:strokeWidth="34" />
+        <path android:pathData="M192,276a44,44 0 1,0 88,0a44,44 0 1,0 -88,0z"
+            android:fillColor="#38BDF8" />
+        <path android:pathData="M292,134A150,150 0 0,1 378,220"
+            android:strokeColor="#38BDF8" android:strokeWidth="26" android:strokeLineCap="round" />
+        <path android:pathData="M314,92A194,194 0 0,1 418,196"
+            android:strokeColor="#38BDF8" android:strokeAlpha="0.6" android:strokeWidth="26"
+            android:strokeLineCap="round" />
+    </group>
+</vector>

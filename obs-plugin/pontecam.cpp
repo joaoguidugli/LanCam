@@ -1,4 +1,4 @@
-// Fonte "PonteCam" para o OBS: recebe o celular por TCP, decodifica HEVC ou H.264 por hardware com
+// Fonte "LanCam" para o OBS: recebe o celular por TCP, decodifica HEVC ou H.264 por hardware com
 // baixo atraso e mostra sem fila.
 // Se o celular mandar o som dele, entrega-o alinhado com a imagem.
 // Avisa o celular do tally e serve o painel das câmeras (estado e controle remoto).
@@ -30,7 +30,7 @@ extern "C" {
 
 OBS_DECLARE_MODULE()
 
-#define LOG(level, ...) blog(level, "[PonteCam] " __VA_ARGS__)
+#define LOG(level, ...) blog(level, "[LanCam] " __VA_ARGS__)
 
 namespace {
 
@@ -744,7 +744,7 @@ bool obs_module_load(void)
 	info.id = "pontecam_source";
 	info.type = OBS_SOURCE_TYPE_INPUT;
 	info.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_DO_NOT_DUPLICATE;
-	info.get_name = [](void *) { return "PonteCam (celular)"; };
+	info.get_name = [](void *) { return "LanCam (celular)"; };
 	info.create = create;
 	info.destroy = destroy;
 	info.update = update;

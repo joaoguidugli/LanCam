@@ -100,7 +100,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         prefs = getPreferences(MODE_PRIVATE)
         // Antes de tudo: assim uma falha na própria abertura também fica registrada.
         AppLog.init(this, prefs.getBoolean("log", false))?.let {
-            Toast.makeText(this, "O app fechou sozinho. Registro em Downloads/PonteCam/$it", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "O app fechou sozinho. Registro em Downloads/LanCam/$it", Toast.LENGTH_LONG).show()
         }
         image = ImageSettings.load(prefs)
         setContentView(buildScreen())
@@ -878,7 +878,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (!recording) return
         streamer?.stopRecording()
         showRecording(false)
-        showNote("Gravação salva em Movies/PonteCam")
+        showNote("Gravação salva em Movies/LanCam")
     }
 
     private fun showRecording(on: Boolean) {
