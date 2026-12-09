@@ -33,6 +33,6 @@ Não leva cópia das bibliotecas abaixo: usa as que já vêm com o OBS Studio.
 
 ## Só ideias
 
-A lista em `docs/ideias-moblin.md` veio do README do [Moblin](https://github.com/eerimoq/moblin), e a
+Parte das ideias de recursos veio do README do [Moblin](https://github.com/eerimoq/moblin), e a
 forma de reduzir o atraso no OBS foi estudada no plugin público do DroidCam. Nenhum código deles foi
 copiado.

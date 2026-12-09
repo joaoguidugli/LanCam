@@ -1,5 +1,7 @@
 # Compila o plugin e o instala em %ProgramData%\obs-studio\plugins (OBS 32.2.1).
+# -SemInstalar só compila (usado pelo tools\empacotar_plugin.ps1).
 # Requer: Visual Studio Build Tools com "Desenvolvimento para desktop com C++".
+param([switch]$SemInstalar)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -53,11 +55,13 @@ Set-Content "$build\obsconfig.h" @('#pragma once', '#define OBS_RELEASE_CANDIDAT
 $page = [IO.File]::ReadAllBytes("$PSScriptRoot\painel.html")
 Set-Content "$build\painel_html.h" @('#pragma once', 'static const unsigned char PANEL_HTML[] = {', ($page -join ','), '};') -Encoding ASCII
 
-cl /nologo /LD /O2 /EHsc /std:c++17 /MD /utf-8 /DNOMINMAX `
+cl /nologo /LD /O2 /EHsc /std:c++17 /MD /utf-8 /DNOMINMAX /DNDEBUG `
     /I "$build" /I "$dev\obs-studio\libobs"/I "$dev\obs-studio\deps\w32-pthreads" /I "$dev\deps\include" `
     "$PSScriptRoot\lancam.cpp" "$PSScriptRoot\vendor\qrcodegen\qrcodegen.cpp" /Fo"$build\\" /Fe"$build\lancam.dll" `
     /link "$dev\obs.lib" "$dev\deps\lib\avcodec.lib" "$dev\deps\lib\avutil.lib" ws2_32.lib bcrypt.lib
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+if ($SemInstalar) { return }
 
 if (Get-Process obs64 -ErrorAction SilentlyContinue) { throw 'Feche o OBS para instalar o plugin.' }
 $dest = "$env:ProgramData\obs-studio\plugins\lancam\bin\64bit"

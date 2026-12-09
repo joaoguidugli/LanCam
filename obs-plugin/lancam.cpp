@@ -2,7 +2,6 @@
 // baixo atraso e mostra sem fila.
 // Se o celular mandar o som dele, entrega-o alinhado com a imagem.
 // Avisa o celular do tally e serve o painel das câmeras (estado e controle remoto).
-// Protocolos: docs/protocolo-video.md e docs/protocolo-tempo.md.
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>

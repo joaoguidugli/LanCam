@@ -9,7 +9,9 @@
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-feature android:name="android.hardware.camera" />
 
+    <!-- Sem backup: os ajustes guardam o código de pareamento e o endereço do PC. -->
     <application
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="LanCam"
         android:theme="@android:style/Theme.Material.NoActionBar">

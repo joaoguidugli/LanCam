@@ -1,4 +1,4 @@
-"""Lê a hora de captura gravada em um arquivo recebido da LanCam (docs/protocolo-tempo.md).
+"""Lê a hora de captura gravada em um arquivo recebido da LanCam.
 
 Uso: python ler_tempo.py recebido.ts
 """

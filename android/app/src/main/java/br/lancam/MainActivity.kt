@@ -328,7 +328,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         content.addView(latencySlot)
         content.addView(Ui.caption(this,
             if (DeviceCaps.hasHardwareAv1()) "AV1: o app ainda não envia." else "AV1: este aparelho não codifica."))
-        pluginMode = prefs.getBoolean("plugin", false)
+        pluginMode = prefs.getBoolean("plugin", true)
         content.addView(Ui.caption(this, "Envio"))
         // Cada modo mostra só os campos que usa.
         val pluginOnly = mutableListOf<View>()

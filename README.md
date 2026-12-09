@@ -11,6 +11,9 @@ São duas partes, que precisam ser atualizadas juntas:
 Versão 0.1, em desenvolvimento. Testado com **um** celular (Moto G86 5G, Android 17) e OBS 32.2.1 no
 Windows 11.
 
+**Para instalar,** baixe o APK e o ZIP do plugin em
+[Releases](https://github.com/joaoguidugli/LanCam/releases).
+
 ## O que faz
 
 - Vídeo **4K30** HEVC (ou H.264), 50 Mbps por padrão; 1080p30 e 1080p60 quando o aparelho oferece.
@@ -45,6 +48,9 @@ powershell -ExecutionPolicy Bypass -File obs-plugin\compilar.ps1
 
 Na primeira vez, o script baixa os cabeçalhos do OBS e as bibliotecas do FFmpeg.
 
+**ZIP do plugin para distribuir:** `tools\empacotar_plugin.ps1` gera em `dist\` um ZIP com a DLL,
+as instruções ([LEIA-ME.txt](obs-plugin/LEIA-ME.txt)) e a licença.
+
 **APK para distribuir**, assinado com a sua chave: `tools\assinar_apk.ps1`. Sem chave, ele mostra como
 criar uma. O APK assinado não instala por cima do compilado para testes: desinstale antes.
 
@@ -54,7 +60,8 @@ criar uma. O APK assinado não instala por cima do compilado para testes: desins
 2. No OBS, abra **Docas → Docas de navegador personalizadas** e crie uma com o nome `LanCam` e o
    endereço `http://127.0.0.1:9020`.
 3. No painel do OBS, clique em **Parear celular (QR)**.
-4. No app, em **Ajustes**, escolha **Plugin OBS**, toque em **Ler QR do OBS** e aponte para a tela.
+4. No app, em **Ajustes**, toque em **Ler QR do OBS** e aponte para a tela (o envio **Plugin OBS** já vem
+   escolhido).
    Isso preenche o IP do PC, o número da câmera e o código de pareamento.
 5. Toque em **Iniciar** no celular, ou clique em **Iniciar transmissão** no painel.
 
@@ -67,7 +74,7 @@ Se não conectar, confira se o firewall do Windows permite o OBS em redes privad
 
 Use em **redes de confiança**. O código de pareamento impede que outros aparelhos da rede mandem imagem
 para o seu OBS ou comandem o seu celular, mas **vídeo e áudio não são criptografados**: quem conseguir
-interceptar a rede pode vê-los. No modo SRT não há pareamento. Se o código vazar, gere outro nas
+interceptar a rede pode vê-los, e outro aparelho nela pode atrapalhar a conexão. No modo SRT não há pareamento. Se o código vazar, gere outro nas
 Propriedades da fonte. No Windows, deixe a rede marcada como Privada.
 
 ## No celular
@@ -114,8 +121,7 @@ número. Ainda não testado com mais de um.
 ## Atraso medido
 
 Em 4K30 HEVC, por Wi-Fi, da captura até o OBS: cerca de **125 a 140 ms**, ou **90 a 105 ms** com baixo
-atraso. Não inclui a tela do monitor. O método e os demais números estão em
-[docs/medicoes.md](docs/medicoes.md).
+atraso. Não inclui a tela do monitor.
 
 Regra do projeto: reduzir o atraso **sem piorar a imagem por padrão**. O que troca qualidade por tempo
 é opcional.
@@ -127,7 +133,7 @@ Também envia por SRT para uma **Fonte de mídia** do OBS, com mais atraso e sem
 1. No PC, responda a hora para o timecode: `python tools\receptor.py --so-relogio`
 2. Na Fonte de mídia, desmarque "Arquivo local"; entrada
    `srt://0.0.0.0:9000?mode=listener&latency=40000`, formato `mpegts`.
-3. No app, em Ajustes, escolha **SRT**, informe o IP e toque em **Iniciar**.
+3. No app, em Ajustes, troque o envio para **SRT**, informe o IP e toque em **Iniciar**.
 
 ## Se algo der errado
 
@@ -141,10 +147,8 @@ O botão **Diagnóstico** mostra o que o aparelho oferece; o app monta a tela a 
 ## O que falta
 
 - Testar em outros aparelhos, com vários celulares e em uso longo (calor, bateria e som).
-- Versões prontas para baixar (APK e instalador do plugin).
+- Um instalador para o plugin (hoje é um ZIP para copiar).
 - Sincronia de microfones externos, que será um plugin separado.
-
-O que já foi testado está em [docs/qa.md](docs/qa.md).
 
 ## Código
 
@@ -153,7 +157,6 @@ O que já foi testado está em [docs/qa.md](docs/qa.md).
 | `android/` | app em Kotlin (Camera2 e MediaCodec) |
 | `obs-plugin/` | fonte do OBS e painel, em C++ |
 | `tools/` | compilação, assinatura e medidores |
-| `docs/` | protocolos ([vídeo](docs/protocolo-video.md), [tempo](docs/protocolo-tempo.md)), medições, testes e plano |
 
 ## Licença
 

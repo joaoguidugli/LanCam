@@ -33,7 +33,7 @@ def codigo_pareamento():
 
 
 def parear(conexao, codigo):
-    """O lado do plugin no pareamento (docs/protocolo-video.md). Falso se o celular não provar."""
+    """O lado do plugin no pareamento. Falso se o celular não provar."""
     if ler(conexao, 4) != b"PCV3":
         return False
     celular, pc = ler(conexao, 16), os.urandom(16)

@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
-/** Ligação com o plugin do OBS por TCP, nos dois sentidos (docs/protocolo-video.md). */
+/** Ligação com o plugin do OBS por TCP, nos dois sentidos. */
 class DirectSender(
     private val host: String,
     private val port: Int,

@@ -5,7 +5,7 @@ import java.io.ByteArrayOutputStream
 
 /**
  * Tudo que muda de um codec para outro: parâmetros do fluxo e o SEI que leva o timecode SMPTE
- * e a hora de captura (docs/protocolo-tempo.md). Os NALs ficam em Annex-B.
+ * e a hora de captura. Os NALs ficam em Annex-B.
  */
 abstract class Bitstream {
     /** Parâmetros em Annex-B, enviados antes de cada quadro-chave. */

@@ -7,7 +7,7 @@ import java.net.InetAddress
 import java.nio.ByteBuffer
 import kotlin.concurrent.thread
 
-/** Estima a diferença entre o relógio do celular e o do PC (ver docs/protocolo-tempo.md). */
+/** Estima a diferença entre o relógio do celular e o do PC. */
 class ClockSync(private val host: String, private val port: Int = 9001) {
 
     data class Estimate(val offsetUs: Long, val rttUs: Long)

@@ -4,7 +4,7 @@ import java.security.SecureRandom
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-/** Código mostrado nas Propriedades da fonte no OBS (docs/protocolo-video.md, "Pareamento"). */
+/** Código mostrado nas Propriedades da fonte no OBS. */
 object Pairing {
     const val LENGTH = 12
     const val NONCE = 16

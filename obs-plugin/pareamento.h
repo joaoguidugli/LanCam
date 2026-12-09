@@ -1,5 +1,5 @@
 // Pareamento: o celular e o plugin provam um ao outro que sabem o mesmo código, sem enviá-lo.
-// Ver "Pareamento" em docs/protocolo-video.md. O código vale para todas as fontes deste PC.
+// O código vale para todas as fontes deste PC.
 #pragma once
 
 #include <windows.h>

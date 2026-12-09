@@ -1,0 +1,46 @@
+LanCam: plugin do OBS para usar um celular Android como câmera
+==============================================================
+
+Precisa de Windows 64 bits e OBS Studio (testado com o 32.2.1).
+O app LanCam, no celular, é instalado à parte (Android 12 ou mais novo).
+App e plugin precisam ser da mesma versão.
+
+
+INSTALAR
+
+1. Feche o OBS.
+2. Aperte Windows+R, digite o endereço abaixo e confirme:
+
+       %ProgramData%\obs-studio
+
+3. Se não houver uma pasta "plugins", crie.
+4. Copie para dentro de "plugins" a pasta "lancam" deste ZIP.
+   Deve ficar: ...\obs-studio\plugins\lancam\bin\64bit\lancam.dll
+5. Abra o OBS. Se o Windows perguntar sobre o firewall, permita o OBS em
+   redes privadas.
+
+
+PRIMEIRO USO
+
+1. No OBS, adicione a fonte "LanCam (celular)".
+2. No menu Docas, escolha "Docas de navegador personalizadas" e crie uma:
+       Nome:     LanCam
+       Endereço: http://127.0.0.1:9020
+3. No painel LanCam, clique em "Parear celular (QR)".
+4. No app, em Ajustes, toque em "Ler QR do OBS" e aponte para a tela.
+   PC e celular precisam estar na mesma rede.
+5. Clique em "Iniciar transmissão" no painel.
+
+Use em redes de confiança: vídeo e áudio não são criptografados.
+
+
+DESINSTALAR
+
+Feche o OBS e apague a pasta %ProgramData%\obs-studio\plugins\lancam
+
+
+LICENÇA
+
+Software livre sob a GNU GPL versão 3 ou posterior (arquivo LICENSE), sem
+qualquer garantia. Componentes de terceiros: TERCEIROS.md.
+Código-fonte: https://github.com/joaoguidugli/LanCam

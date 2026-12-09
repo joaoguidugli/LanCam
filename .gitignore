@@ -8,3 +8,5 @@ local.properties
 *.mkv
 *.mp4
 dist/
+# anotações internas: só no computador de quem desenvolve
+docs/
