@@ -13,6 +13,7 @@ compatível com ela. Conferido em 08/12/2026 pelos cabeçalhos e pelos arquivos 
 | Kotlin e kotlinx (coroutines e outras) | linguagem | Apache 2.0 |
 | Guava (parte usada pelo Media3) | utilitários | Apache 2.0 |
 | SLF4J API (usada pelo Ktor) | registro | MIT |
+| [ZXing](https://github.com/zxing/zxing) core 3.5.3 | leitura do QR de pareamento | Apache 2.0 |
 | Ícones do Material Design (Google) | botões | Apache 2.0 |
 | Gradle Wrapper | compilação | Apache 2.0 |
 
@@ -20,7 +21,10 @@ O texto da Apache 2.0 está em `android/vendor/rootencoder/LICENSE.txt`.
 
 ## Plugin do OBS
 
-O plugin não leva cópia destas bibliotecas: usa as que já vêm com o OBS Studio.
+O plugin inclui o [QR Code generator](https://github.com/nayuki/QR-Code-generator) 1.8.0, de Project
+Nayuki (licença MIT, no cabeçalho dos arquivos em `obs-plugin/vendor/qrcodegen`), sem alterações.
+
+Não leva cópia das bibliotecas abaixo: usa as que já vêm com o OBS Studio.
 
 | Componente | Licença |
 |---|---|

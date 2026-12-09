@@ -53,10 +53,22 @@ criar uma. O APK assinado não instala por cima do compilado para testes: desins
 1. No OBS, adicione a fonte **LanCam (celular)**.
 2. No OBS, abra **Docas → Docas de navegador personalizadas** e crie uma com o nome `LanCam` e o
    endereço `http://127.0.0.1:9020`.
-3. No app, em **Ajustes**, escolha **Plugin OBS** e informe o **IP do PC**.
-4. Toque em **Iniciar** no celular, ou clique em **Iniciar transmissão** no painel.
+3. No painel do OBS, clique em **Parear celular (QR)**.
+4. No app, em **Ajustes**, escolha **Plugin OBS**, toque em **Ler QR do OBS** e aponte para a tela.
+   Isso preenche o IP do PC, o número da câmera e o código de pareamento.
+5. Toque em **Iniciar** no celular, ou clique em **Iniciar transmissão** no painel.
+
+Sem a leitura do QR, dá para digitar o IP e o código, que aparece nas **Propriedades** da fonte. Se o IP
+do PC mudar, basta ler o QR de novo.
 
 Se não conectar, confira se o firewall do Windows permite o OBS em redes privadas.
+
+## Segurança
+
+Use em **redes de confiança**. O código de pareamento impede que outros aparelhos da rede mandem imagem
+para o seu OBS ou comandem o seu celular, mas **vídeo e áudio não são criptografados**: quem conseguir
+interceptar a rede pode vê-los. No modo SRT não há pareamento. Se o código vazar, gere outro nas
+Propriedades da fonte. No Windows, deixe a rede marcada como Privada.
 
 ## No celular
 
@@ -75,7 +87,7 @@ Durante o envio os botões somem depois de 6 s; o primeiro toque só os traz de 
 
 **Espera e início pelo PC.** Com o app aberto, o celular fica ligado ao plugin sem mandar imagem, e o
 painel pode iniciar a transmissão. O app precisa estar na frente, com a tela desbloqueada. Com
-**Iniciar sozinho ao abrir o app**, basta abri-lo. Se o IP do PC mudar, é preciso corrigir no celular.
+**Iniciar sozinho ao abrir o app**, basta abri-lo.
 
 **Baixo atraso** (em Ajustes ou no painel). Tira cerca de 33 ms em 4K30, mas a imagem fica com mais
 contraste e menos detalhe fino. Vem desligado e só aparece na câmera traseira a 30 fps de aparelhos que

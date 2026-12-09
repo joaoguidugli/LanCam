@@ -23,8 +23,10 @@
 	dd { margin: 0; font-size: 15px; font-variant-numeric: tabular-nums; }
 	dd.warn { color: #fbbf24; }
 	.offline dl, .offline details, .offline .live { display: none; }
-	.live { width: 100%; margin-top: 8px; padding: 7px; border: 0; border-radius: 6px; background: #373b47; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
-	.live:hover { background: #454a58; }
+	.live, .pair { width: 100%; margin-top: 8px; padding: 7px; border: 0; border-radius: 6px; background: #373b47; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+	.live:hover, .pair:hover { background: #454a58; }
+	.qr img { display: block; width: min(100%, 300px); margin: 8px auto 0; }
+	.done { margin-top: 8px; text-align: center; font-weight: 600; }
 	details { margin-top: 8px; }
 	summary { cursor: pointer; color: #9a9ea9; user-select: none; }
 	h2 { margin: 12px 0 2px; font-size: 13px; }
@@ -89,7 +91,28 @@ function createCard() {
 	card.details = element("details");
 	card.controls = element("div");
 	card.details.append(element("summary", "", "Controles"), card.controls);
-	card.root.append(header, card.state, metrics, card.live, card.details);
+	// O QR leva o código de pareamento: só aparece quando pedido, e some sozinho.
+	card.pair = element("button", "pair");
+	card.qr = element("div", "qr");
+	card.hideQr = () => {
+		clearTimeout(card.qrTimer);
+		card.qr.replaceChildren();
+		card.pair.textContent = "Parear celular (QR)";
+	};
+	card.pair.onclick = async () => {
+		if (card.qr.childElementCount) return card.hideQr();
+		const response = await fetch("/api/qr?camera=" + card.number, { headers: { "X-LanCam": "1" } });
+		if (!response.ok) return;
+		const image = element("img");
+		image.alt = "QR de pareamento";
+		image.src = "data:image/svg+xml," + encodeURIComponent(await response.text());
+		card.qr.replaceChildren(image,
+			element("span", "note", "No app: Ajustes → Ler QR do OBS. Não mostre este código a outras pessoas."));
+		card.pair.textContent = "Esconder o QR";
+		card.qrTimer = setTimeout(card.hideQr, 60000);
+	};
+	card.hideQr();
+	card.root.append(header, card.state, metrics, card.live, card.details, card.pair, card.qr);
 	return card;
 }
 
@@ -157,6 +180,13 @@ function show(card, camera) {
 	const waiting = camera.conectado && !!state && state.transmitindo === false;
 	const sending = camera.conectado && !waiting;
 	card.root.classList.toggle("offline", !camera.conectado);
+	// Acabou de conectar com o QR na tela: troca o QR por um "pareado".
+	if (camera.conectado && card.connected === false && card.qr.childElementCount) {
+		card.hideQr();
+		card.qr.replaceChildren(element("div", "done", "✓ Celular pareado e conectado"));
+		card.qrTimer = setTimeout(card.hideQr, 6000);
+	}
+	card.connected = camera.conectado;
 	card.root.classList.toggle("program", sending && camera.tally === 2);
 	card.root.classList.toggle("preview", sending && camera.tally === 1);
 	card.badge.textContent = waiting ? "EM ESPERA" : !sending ? "" :

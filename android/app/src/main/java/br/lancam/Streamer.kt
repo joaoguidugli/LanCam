@@ -39,7 +39,12 @@ data class Link(
     val pluginPort: Int,
     val srtPort: Int,
     val latencyMs: Int,
-)
+    val code: String,
+) {
+    // Vai para o registro de problemas, que é compartilhado: sem o código de pareamento.
+    override fun toString() =
+        "Link(host=$host, plugin=$pluginMode, porta=${if (pluginMode) pluginPort else srtPort}, buffer=$latencyMs)"
+}
 
 /** O que só existe no modo plugin, em que o PC fala de volta: tally e controle remoto. */
 class Remote(
@@ -344,7 +349,11 @@ class Streamer(
                 askLowLatency(this)
             }.build())
         }
-        device.createCaptureSession(configuration)
+        // O serviço de câmera pode falhar aqui (visto no G86 logo após reinstalar): avisa em vez de fechar.
+        runCatching { device.createCaptureSession(configuration) }.onFailure {
+            AppLog.w("sessão da câmera: $it")
+            fail("A câmera não abriu: saia do app e volte")
+        }
     }
 
     private fun askLowLatency(builder: CaptureRequest.Builder) {
@@ -589,6 +598,7 @@ class Streamer(
         private val onStatus: (String) -> Unit,
     ) : ConnectChecker {
         private var lastState = ""
+        @Volatile private var pairingProblem: String? = null
         private var client: SrtClient? = null
         private var direct: DirectSender? = null
         @Volatile private var connected = false
@@ -620,17 +630,18 @@ class Streamer(
             started = true
             if (link.pluginMode) {
                 direct = DirectSender(
-                    link.host, link.pluginPort, ::hello, ::requestKeyFrame,
+                    link.host, link.pluginPort, link.code, ::hello, ::requestKeyFrame,
                     ::state, remote.onTally, remote.onCommand,
-                ) { ok, message ->
+                ) { ok, message, pairing ->
                     connected = ok
+                    pairingProblem = message.takeIf { pairing }
                     val text = when {
-                        transmit -> message
+                        transmit || pairing -> message
                         ok -> "Conectado ao OBS  ·  $profile  ·  em espera"
                         else -> "OBS não encontrado  ·  $profile  ·  pronto"
                     }
                     // Sem o OBS, a tentativa se repete a cada poucos segundos: registra só a mudança.
-                    if (text != lastState) AppLog.i(if (ok || transmit) text else "$text ($message)")
+                    if (text != lastState) AppLog.i(if (ok || text == message) text else "$text ($message)")
                     lastState = text
                     report(text)
                 }.also { it.start() }
@@ -672,7 +683,7 @@ class Streamer(
 
         /** Linha de estado na tela do celular, uma vez por segundo. */
         fun report(timecode: Timecode, ageMs: Long, synced: Boolean) = report(
-            (if (connected) "Conectado" else "Sem conexão") + "  ·  TC $timecode  ·  $ageMs ms" +
+            (if (connected) "Conectado" else pairingProblem ?: "Sem conexão") + "  ·  TC $timecode  ·  $ageMs ms" +
                 (if (dropped > 0) "  ·  $dropped descartados" else "") +
                 (if (!synced) "  ·  sem relógio do PC" else ""),
         )

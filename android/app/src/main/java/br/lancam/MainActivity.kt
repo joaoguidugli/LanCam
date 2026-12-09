@@ -6,6 +6,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -20,6 +21,7 @@ import android.text.style.StyleSpan
 import android.text.style.ForegroundColorSpan
 import android.view.GestureDetector
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -44,6 +46,8 @@ import java.util.Locale
 class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private lateinit var surfaceView: SurfaceView
+
+    private val scanner by lazy { QrScanner(surfaceView) }
     private lateinit var framing: FramingOverlay
     private lateinit var status: TextView
     private lateinit var startButton: TextView
@@ -60,6 +64,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var tally: View
 
     private lateinit var host: EditText
+
+    private lateinit var pairing: EditText
     private lateinit var camera: EditText
     private lateinit var bitrate: EditText
     private lateinit var latency: EditText
@@ -91,6 +97,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var controlsHidden = false
     private var swallowGesture = false
     private var noteUntil = 0L
+    private lateinit var scanCard: TextView
     private var sessions = 0
     private val hideControls = Runnable { setControlsHidden(true) }
 
@@ -131,6 +138,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         deviceInfo = TextView(this).apply {
             textSize = 12f
             setShadowLayer(6f, 0f, 0f, Color.BLACK)
+        }
+        // Andamento da leitura do QR, grande o bastante para ver de braço esticado.
+        scanCard = TextView(this).apply {
+            textSize = 16f
+            gravity = Gravity.CENTER
+            background = Ui.rounded(context, Ui.PANEL)
+            val pad = Ui.dp(context, 16)
+            setPadding(pad, pad, pad, pad)
+            visibility = View.GONE
+            setOnClickListener { cancelScan() }
         }
         // Moldura do tally: só na tela, nunca no vídeo. Não recebe toques.
         tally = View(this).apply { visibility = View.GONE }
@@ -182,6 +199,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             val panelWidth = Ui.dp(context, 300)
             addView(imagePanel, place(panelWidth, -1, Gravity.END, right = bar))
             addView(settingsPanel, place(panelWidth, -1, Gravity.END, right = bar))
+            addView(scanCard, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                .apply { bottomMargin = Ui.dp(context, 64) })
             addView(blackout, FrameLayout.LayoutParams(-1, -1))
             addView(tally, FrameLayout.LayoutParams(-1, -1)) // por cima até da tela preta
         }
@@ -330,6 +349,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         bitrate.hint = "$DEFAULT_MBPS (padrão)"
         listOf(host, bitrate).forEach { it.setHintTextColor(Ui.HINT) }
         var first = content.childCount
+        content.addView(Ui.tile(this, R.drawable.ic_qr, "Ler QR do OBS", ::scanPairing),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 14) })
+        pairing = field("Código de pareamento (Propriedades da fonte no OBS)", "pairing", "",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        pairing.hint = "XXXX-XXXX-XXXX"
+        pairing.setHintTextColor(Ui.HINT)
         camera = field("Câmera nº (várias câmeras)", "camera", "1", InputType.TYPE_CLASS_NUMBER)
         for (i in first until content.childCount) pluginOnly.add(content.getChildAt(i))
         first = content.childCount
@@ -346,7 +371,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         content.addView(Ui.pillToggle(this, listOf("Desligado", "Ligado"), if (prefs.getBoolean("autoStart", false)) 1 else 0) {
             prefs.edit().putBoolean("autoStart", it == 1).apply()
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 6) })
-        content.addView(Ui.tile(this, R.drawable.ic_settings, "Diagnóstico", ::showReport),
+        content.addView(Ui.tile(this, R.drawable.ic_info, "Diagnóstico", ::showReport),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 14) })
         content.addView(Ui.caption(this, "Registro de problemas"))
         content.addView(Ui.pillToggle(this, listOf("Desligado", "Ligado"), if (AppLog.enabled) 1 else 0) {
@@ -355,7 +380,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             AppLog.i("registro ligado: $profile, lente ${lens?.label}, $image")
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 6) })
         content.addView(Ui.caption(this, "Sem imagem nem áudio. Inclui modelo, ajustes e IP do PC."))
-        content.addView(Ui.tile(this, R.drawable.ic_settings, "Compartilhar registro", ::shareLog),
+        content.addView(Ui.tile(this, R.drawable.ic_log, "Compartilhar registro", ::shareLog),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 8) })
 
         return ScrollView(this).apply {
@@ -446,7 +471,66 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         publishControls()
     }
 
+    /** Lê o QR do painel do OBS: preenche IP, número da câmera e código de uma vez. */
+    private fun scanPairing() {
+        if (live) return showNote("Pare a transmissão para parear")
+        if (streamer == null) return showNote("Libere a permissão da câmera")
+        if (panelOpen) togglePanel(settingsPanel)
+        showScanCard("Procurando o QR…\nAponte para o painel do OBS  ·  toque aqui para cancelar")
+        AppLog.i("QR: procurando")
+        scanner.start(
+            onFound = ::pairWith,
+            onOther = { showScanCard("Este QR não é do LanCam\nUse o do painel do OBS  ·  toque para cancelar", Ui.WARNING) },
+            onTimeout = { showScanCard("Não achei o QR\nTente de novo em Ajustes", Ui.WARNING, 5000) },
+        )
+    }
+
+    private fun pairWith(info: PairingInfo) {
+        val pc = info.host()
+        AppLog.i("QR lido: câmera ${info.camera}, PC $pc")
+        scanCard.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        host.setText(pc)
+        camera.setText(info.camera.toString())
+        pairing.setText(info.code.chunked(4).joinToString("-"))
+        showScanCard("✓ QR lido\nCâmera ${info.camera}  ·  PC $pc\nConectando ao OBS…")
+        standbyLink = null   // reconecta mesmo que nada tenha mudado
+        updateStandby()
+        confirmPairing(info.camera, pc, SystemClock.uptimeMillis() + 8000)
+    }
+
+    /** Só diz "pareado" depois que o OBS respondeu. */
+    private fun confirmPairing(number: Int, pc: String, until: Long) {
+        scanStep = Runnable {
+            val state = standbyStatus
+            when {
+                state?.startsWith("Conectado") == true ->
+                    showScanCard("✓ Pareado com o OBS\nCâmera $number  ·  PC $pc", forMs = 4000)
+                SystemClock.uptimeMillis() < until -> confirmPairing(number, pc, until)
+                else -> showScanCard("QR lido, mas o OBS não respondeu\n${state.orEmpty()}", Ui.WARNING, 6000)
+            }
+        }.also { scanCard.postDelayed(it, 300) }
+    }
+
+    private var scanStep: Runnable? = null
+    private val hideScanCard = Runnable { scanCard.visibility = View.GONE }
+
+    private fun showScanCard(text: String, color: Int = Color.WHITE, forMs: Long = 0) {
+        scanCard.removeCallbacks(hideScanCard)
+        scanCard.text = text
+        scanCard.setTextColor(color)
+        scanCard.visibility = View.VISIBLE
+        if (forMs > 0) scanCard.postDelayed(hideScanCard, forMs)
+    }
+
+    private fun cancelScan() {
+        scanner.stop()
+        scanStep?.let(scanCard::removeCallbacks)
+        scanCard.removeCallbacks(hideScanCard)
+        scanCard.visibility = View.GONE
+    }
     private fun togglePanel(panel: View) {
+        // Abrir um painel desiste da leitura do QR.
+        cancelScan()
         val settingsWereOpen = settingsPanel.visibility == View.VISIBLE
         val open = panel.visibility != View.VISIBLE
         imagePanel.visibility = View.GONE
@@ -528,7 +612,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         // Os medidores em tools/ forçam a qualidade com --es qualidade h264-2160p30.
-        val wanted = intent.getStringExtra("qualidade") ?: prefs.getString("quality", null)
+        val wanted = intent.getStringExtra("qualidade")?.takeIf { testing } ?: prefs.getString("quality", null)
         selectProfile(profiles.firstOrNull { it.id == wanted } ?: profiles.first())
         showQualityMenus()
     }
@@ -644,11 +728,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     /** Aviso passageiro: fica alguns segundos antes de o estado do envio voltar. */
-    private fun showNote(message: String) {
-        noteUntil = SystemClock.uptimeMillis() + 3000
+    private fun showNote(message: String, forMs: Long = 3000) {
+        noteUntil = SystemClock.uptimeMillis() + forMs
         showStatus(message)
         // Parado, nenhum estado de envio vem substituir o aviso.
-        status.postDelayed({ if (!live && SystemClock.uptimeMillis() >= noteUntil) showIdle() }, 3100)
+        status.postDelayed({ if (!live && SystemClock.uptimeMillis() >= noteUntil) showIdle() }, forMs + 100)
     }
 
     /** Ponto branco quando está tudo certo, âmbar quando não. */
@@ -743,6 +827,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun closeCamera() {
+        cancelScan()
         stopRecording()
         stopLive(standby = false)
         streamer?.close()
@@ -761,7 +846,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         val link = currentLink() ?: return
+        if (link.pluginMode && link.code.length != Pairing.LENGTH) {
+            showStatus("Informe o código de pareamento em Ajustes")
+            return
+        }
         prefs.edit()
+            .putString("pairing", pairing.text.toString().trim())
             .putString("camera", cameraNumber.toString())
             .putString("host", address)
             .putString("bitrateMbps", bitrate.text.toString().trim())
@@ -782,6 +872,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         openCamera()
         val current = streamer ?: return
 
+        cancelScan()
         live = true
         standbyLink = null
         standbyStatus = null
@@ -796,8 +887,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (address.isEmpty()) return null
         val buffer = (latency.text.toString().toIntOrNull() ?: 40).coerceIn(10, 2000)
         // Os medidores em tools/ forçam o modo com --ez plugin.
+        val plugin = if (testing) intent.getBooleanExtra("plugin", pluginMode) else pluginMode
         // Cada celular usa uma porta: câmera 1 = 9002, câmera 2 = 9003...
-        return Link(address, intent.getBooleanExtra("plugin", pluginMode), 9001 + cameraNumber, 9000, buffer)
+        return Link(address, plugin, 9001 + cameraNumber, 9000, buffer, Pairing.normalize(pairing.text.toString()))
     }
 
     private fun connect(current: Streamer, link: Link, transmit: Boolean) {
@@ -827,7 +919,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         standbyLink = link
         standbyStatus = null
         if (link != null) {
-            prefs.edit().putString("host", link.host).putString("camera", cameraNumber.toString()).apply()
+            prefs.edit().putString("host", link.host).putString("camera", cameraNumber.toString())
+                .putString("pairing", pairing.text.toString().trim()).apply()
             connect(current, link, transmit = false)
         } else {
             sessions++
@@ -852,6 +945,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (standby) updateStandby()
         publishControls()
     }
+
+    /** Atalhos dos medidores só na versão de testes: na distribuída, outro app não muda nada. */
+    private val testing get() = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
     private val cameraNumber get() = (camera.text.toString().toIntOrNull() ?: 1).coerceIn(1, 8)
 

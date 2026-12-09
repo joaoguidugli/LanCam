@@ -22,6 +22,8 @@ public:
 	// cameras: JSON com todas as câmeras. command: entrega um comando à câmera N; falso se não deu.
 	std::function<std::string()> cameras;
 	std::function<bool(int, const std::string &)> command;
+	// QR de pareamento da câmera N, em SVG; vazio se não der.
+	std::function<std::string(int)> qr;
 
 	bool start()
 	{
@@ -147,6 +149,12 @@ private:
 			      std::string(reinterpret_cast<const char *>(PANEL_HTML), sizeof(PANEL_HTML)));
 		} else if (line.rfind("GET /api/cameras ", 0) == 0) {
 			reply(client, "200 OK", "application/json", cameras());
+		} else if (line.rfind("GET /api/qr?camera=", 0) == 0) {
+			// Leva o código de pareamento: o cabeçalho impede outro site de pedir a imagem.
+			if (header(head, "x-lancam") != "1")
+				return reply(client, "403 Forbidden", "text/plain", "");
+			std::string svg = qr(std::atoi(line.c_str() + 19));
+			reply(client, svg.empty() ? "409 Conflict" : "200 OK", "image/svg+xml", svg);
 		} else if (line.rfind("POST /api/command?camera=", 0) == 0) {
 			if (header(head, "x-lancam") != "1")
 				return reply(client, "403 Forbidden", "text/plain", "");

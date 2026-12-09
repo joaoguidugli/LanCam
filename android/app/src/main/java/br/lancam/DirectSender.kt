@@ -2,10 +2,12 @@ package br.lancam
 
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
@@ -15,13 +17,16 @@ import kotlin.concurrent.thread
 class DirectSender(
     private val host: String,
     private val port: Int,
+    private val code: String,
     private val hello: () -> String,
     private val requestKeyFrame: () -> Unit,
     private val status: () -> String,
     private val onTally: (Int) -> Unit,
     private val onCommand: (String) -> Unit,
-    private val onState: (connected: Boolean, message: String) -> Unit,
+    private val onState: (connected: Boolean, message: String, pairing: Boolean) -> Unit,
 ) {
+    private class PairingProblem(message: String) : Exception(message)
+
     private val queue = LinkedBlockingQueue<Pair<Int, ByteArray>>()   // tipo e conteúdo
     @Volatile private var running = false
     @Volatile private var socket: Socket? = null
@@ -39,20 +44,21 @@ class DirectSender(
         running = true
         worker = thread(name = "envio-direto") {
             while (running) {
+                var pause = 1000L
                 runCatching {
                     Socket().use { s ->
                         socket = s
                         s.tcpNoDelay = true
                         s.connect(InetSocketAddress(host, port), 2000)
                         val out = DataOutputStream(s.getOutputStream())
-                        out.write("PCV2".toByteArray())
+                        authenticate(s, out)
                         write(out, HELLO, hello().toByteArray())
                         listen(s)
                         watchWrites(s)
                         queue.clear()
                         waitingKey = true
                         requestKeyFrame()
-                        onState(true, "Conectado ao plugin")
+                        onState(true, "Conectado ao plugin", false)
                         nextStatus = 0L
                         while (running) {
                             // Em espera não há quadros: o estado sai mesmo com a fila vazia.
@@ -68,13 +74,41 @@ class DirectSender(
                         }
                     }
                 }.onFailure {
-                    if (running) onState(false, "Sem conexão com o plugin (${it.message}). Tentando de novo…")
+                    val pairing = it is PairingProblem
+                    if (pairing) pause = 3000L // insistir não conserta um código errado
+                    if (running) onState(
+                        false,
+                        if (pairing) it.message!! else "Sem conexão com o plugin (${it.message}). Tentando de novo…",
+                        pairing,
+                    )
                 }
                 socket = null
                 onTally(TALLY_OFF) // sem conexão não se sabe se está no ar
-                if (running) runCatching { Thread.sleep(1000) }
+                if (running) runCatching { Thread.sleep(pause) }
             }
         }
+    }
+
+    /** O PC prova primeiro que sabe o código; sem isso, nada do celular sai daqui. */
+    private fun authenticate(s: Socket, out: DataOutputStream) {
+        if (code.length != Pairing.LENGTH) throw PairingProblem("Informe o código de pareamento em Ajustes")
+        s.soTimeout = 4000
+        val mine = Pairing.nonce()
+        out.write("PCV3".toByteArray())
+        out.write(mine)
+        out.flush()
+        val input = DataInputStream(s.getInputStream())   // sem buffer: não engole o que vem depois
+        val size = input.readInt()
+        if (size != 1 + Pairing.NONCE + 32 || input.readUnsignedByte() != CHALLENGE) {
+            throw IOException("plugin desatualizado")
+        }
+        val theirs = ByteArray(Pairing.NONCE).also { input.readFully(it) }
+        val proof = ByteArray(32).also { input.readFully(it) }
+        if (!MessageDigest.isEqual(proof, Pairing.proof(code, "pc", mine, theirs))) {
+            throw PairingProblem("Código de pareamento errado: confira em Ajustes")
+        }
+        write(out, PROOF, Pairing.proof(code, "cel", mine, theirs))
+        s.soTimeout = 0
     }
 
     private fun write(out: DataOutputStream, type: Int, payload: ByteArray) {
@@ -177,8 +211,10 @@ class DirectSender(
         private const val VIDEO = 2
         private const val STATUS = 3
         private const val AUDIO = 4
+        private const val PROOF = 5
         private const val WELCOME = 0x81
         private const val TALLY = 0x82
         private const val COMMAND = 0x83
+        private const val CHALLENGE = 0x84
     }
 }

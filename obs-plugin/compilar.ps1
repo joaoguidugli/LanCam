@@ -55,8 +55,8 @@ Set-Content "$build\painel_html.h" @('#pragma once', 'static const unsigned char
 
 cl /nologo /LD /O2 /EHsc /std:c++17 /MD /utf-8 /DNOMINMAX `
     /I "$build" /I "$dev\obs-studio\libobs"/I "$dev\obs-studio\deps\w32-pthreads" /I "$dev\deps\include" `
-    "$PSScriptRoot\lancam.cpp" /Fo"$build\\" /Fe"$build\lancam.dll" `
-    /link "$dev\obs.lib" "$dev\deps\lib\avcodec.lib" "$dev\deps\lib\avutil.lib" ws2_32.lib
+    "$PSScriptRoot\lancam.cpp" "$PSScriptRoot\vendor\qrcodegen\qrcodegen.cpp" /Fo"$build\\" /Fe"$build\lancam.dll" `
+    /link "$dev\obs.lib" "$dev\deps\lib\avcodec.lib" "$dev\deps\lib\avutil.lib" ws2_32.lib bcrypt.lib
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if (Get-Process obs64 -ErrorAction SilentlyContinue) { throw 'Feche o OBS para instalar o plugin.' }

@@ -27,8 +27,11 @@ extern "C" {
 #include <vector>
 
 #include "servidor_painel.h"
+#include "vendor/qrcodegen/qrcodegen.hpp"
 
 OBS_DECLARE_MODULE()
+
+#include "pareamento.h" // usa o módulo declarado acima
 
 #define LOG(level, ...) blog(level, "[LanCam] " __VA_ARGS__)
 
@@ -43,9 +46,13 @@ constexpr uint8_t MSG_HELLO = 1;
 constexpr uint8_t MSG_VIDEO = 2;
 constexpr uint8_t MSG_STATUS = 3;
 constexpr uint8_t MSG_AUDIO = 4;
+constexpr uint8_t MSG_PROOF = 5;
 constexpr uint8_t MSG_WELCOME = 0x81;
 constexpr uint8_t MSG_TALLY = 0x82;
 constexpr uint8_t MSG_COMMAND = 0x83;
+constexpr uint8_t MSG_CHALLENGE = 0x84;
+// Quem não se identifica neste prazo sai, para não segurar a porta do celular.
+constexpr uint64_t PAIRING_NS = 4000000000ULL;
 constexpr int TALLY_OFF = 0;
 constexpr int TALLY_PREVIEW = 1;
 constexpr int TALLY_PROGRAM = 2;
@@ -375,16 +382,81 @@ void sendMessage(SOCKET s, uint8_t type, const std::string &payload)
 	send(s, message.data(), int(message.size()), 0);
 }
 
-// Lê a apresentação do celular, abre o decodificador certo e responde.
-bool handshake(LanCam *cam, std::vector<uint8_t> &data)
+// Há o que ler? Espera pouco, para os comandos saírem mesmo com o celular em espera.
+int waitData(SOCKET s)
 {
+	fd_set set;
+	FD_ZERO(&set);
+	FD_SET(s, &set);
+	timeval timeout{0, 100000};
+	return select(0, &set, nullptr, nullptr, &timeout);
+}
+
+// Como readAll, mas com prazo para o conjunto todo.
+bool readBy(SOCKET s, uint8_t *buffer, uint32_t size, uint64_t deadline)
+{
+	uint32_t done = 0;
+	while (done < size) {
+		int ready = waitData(s);
+		if (ready < 0 || os_gettime_ns() > deadline)
+			return false;
+		if (ready == 0)
+			continue;
+		int got = recv(s, reinterpret_cast<char *>(buffer + done), int(size - done), 0);
+		if (got <= 0)
+			return false;
+		done += uint32_t(got);
+	}
+	return true;
+}
+
+// Avisa no máximo uma vez por minuto: um celular com o código errado insiste sem parar.
+void warnStranger(const char *reason)
+{
+	static std::atomic<uint64_t> last{0};
+	uint64_t now = os_gettime_ns();
+	uint64_t before = last;
+	if (before && now - before < 60000000000ULL)
+		return;
+	last = now;
+	LOG(LOG_WARNING, "conexão recusada: %s", reason);
+}
+
+// Nada do que chega é usado antes de o outro lado provar que sabe o código de pareamento.
+bool authenticate(SOCKET s)
+{
+	uint64_t deadline = os_gettime_ns() + PAIRING_NS;
 	uint8_t magic[4];
-	uint8_t type = 0;
-	uint32_t size = 0;
-	if (!readAll(cam->client, magic, 4) || memcmp(magic, "PCV2", 4) != 0) {
-		LOG(LOG_WARNING, "app desatualizado ou conexão desconhecida; atualize o app e o plugin juntos");
+	uint8_t phone[pairing::NONCE];
+	uint8_t pc[pairing::NONCE];
+	if (!readBy(s, magic, 4, deadline) || memcmp(magic, "PCV3", 4) != 0) {
+		warnStranger("app desatualizado ou conexão desconhecida (atualize o app e o plugin juntos)");
 		return false;
 	}
+	std::array<uint8_t, pairing::PROOF> ours{}, expected{};
+	if (!readBy(s, phone, sizeof(phone), deadline) || !pairing::random(pc, sizeof(pc)) ||
+	    !pairing::proof("pc", phone, pc, ours) || !pairing::proof("cel", phone, pc, expected))
+		return false;
+	std::string challenge(reinterpret_cast<char *>(pc), sizeof(pc));
+	challenge.append(reinterpret_cast<char *>(ours.data()), ours.size());
+	sendMessage(s, MSG_CHALLENGE, challenge);
+
+	uint8_t answer[5 + pairing::PROOF];
+	if (!readBy(s, answer, sizeof(answer), deadline) || readBigEndian(answer, 4) != 1 + pairing::PROOF ||
+	    answer[4] != MSG_PROOF || !pairing::same(answer + 5, expected.data())) {
+		warnStranger("código de pareamento diferente ou ausente no celular");
+		return false;
+	}
+	return true;
+}
+
+// Confere o pareamento, lê a apresentação do celular, abre o decodificador certo e responde.
+bool handshake(LanCam *cam, std::vector<uint8_t> &data)
+{
+	uint8_t type = 0;
+	uint32_t size = 0;
+	if (!authenticate(cam->client))
+		return false;
 	if (!readMessage(cam->client, type, data, size) || type != MSG_HELLO)
 		return false;
 	std::string text = reinterpret_cast<const char *>(data.data());
@@ -433,16 +505,6 @@ void phoneStatus(LanCam *cam, const std::vector<uint8_t> &data)
 	cam->status = reinterpret_cast<const char *>(data.data());
 }
 
-// Há o que ler? Espera pouco, para os comandos saírem mesmo com o celular em espera.
-int waitData(SOCKET s)
-{
-	fd_set set;
-	FD_ZERO(&set);
-	FD_SET(s, &set);
-	timeval timeout{0, 100000};
-	return select(0, &set, nullptr, nullptr, &timeout);
-}
-
 void videoLoop(LanCam *cam)
 {
 	cam->listener = openSocket(SOCK_STREAM, cam->port);
@@ -457,13 +519,14 @@ void videoLoop(LanCam *cam)
 		DWORD limit = SILENCE_MS;
 		setsockopt(cam->client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&limit), sizeof(limit));
 		setsockopt(cam->client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&limit), sizeof(limit));
+		int paired = pairing::generation;
 		if (handshake(cam, data)) {
 			uint8_t type = 0;
 			uint32_t size = 0;
 			int sentTally = -1;
 			uint64_t sentAt = 0;
 			uint64_t heard = os_gettime_ns();
-			while (cam->running) {
+			while (cam->running && paired == pairing::generation) {
 				int ready = waitData(cam->client);
 				if (ready < 0)
 					break;
@@ -664,6 +727,56 @@ bool queueCommand(int number, const std::string &command)
 	return false;
 }
 
+// Os endereços IPv4 deste PC na rede; o celular escolhe o que for da rede dele.
+std::string localAddresses()
+{
+	char name[256] = "";
+	addrinfo hints{};
+	hints.ai_family = AF_INET;
+	addrinfo *found = nullptr;
+	std::string out;
+	if (gethostname(name, sizeof(name)) != 0 || getaddrinfo(name, nullptr, &hints, &found) != 0)
+		return out;
+	for (addrinfo *item = found; item; item = item->ai_next) {
+		char text[INET_ADDRSTRLEN] = "";
+		const auto *address = reinterpret_cast<const sockaddr_in *>(item->ai_addr);
+		if (!inet_ntop(AF_INET, &address->sin_addr, text, sizeof(text)))
+			continue;
+		// Sem o próprio PC e sem endereço de placa sem rede.
+		if (strncmp(text, "127.", 4) == 0 || strncmp(text, "169.254.", 8) == 0)
+			continue;
+		if (!out.empty())
+			out += ',';
+		out += text;
+	}
+	freeaddrinfo(found);
+	return out;
+}
+
+// QR do pareamento da câmera N, em SVG: LANCAM1|número|código|endereços.
+std::string pairingQr(int number)
+{
+	std::string code;
+	{
+		std::lock_guard<std::mutex> guard(pairing::lock);
+		code = pairing::current;
+	}
+	std::string addresses = localAddresses();
+	if (number < 1 || number > 8 || code.size() != pairing::LENGTH || addresses.empty())
+		return "";
+	std::string text = "LANCAM1|" + std::to_string(number) + "|" + code + "|" + addresses;
+	const qrcodegen::QrCode qr = qrcodegen::QrCode::encodeText(text.c_str(), qrcodegen::QrCode::Ecc::MEDIUM);
+	constexpr int BORDER = 4;
+	std::string side = std::to_string(qr.getSize() + 2 * BORDER);
+	std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 " + side + " " + side +
+			  "\" shape-rendering=\"crispEdges\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/><path d=\"";
+	for (int y = 0; y < qr.getSize(); y++)
+		for (int x = 0; x < qr.getSize(); x++)
+			if (qr.getModule(x, y))
+				svg += "M" + std::to_string(x + BORDER) + "," + std::to_string(y + BORDER) + "h1v1h-1z";
+	return svg + "\"/></svg>";
+}
+
 void update(void *data, obs_data_t *settings)
 {
 	auto *cam = static_cast<LanCam *>(data);
@@ -728,7 +841,17 @@ obs_properties_t *properties(void *data)
 			cam);
 	}
 	obs_properties_add_int(props, "camera", "Câmera nº (igual à do app)", 1, 8, 1);
-	obs_properties_add_text(props, "help", "No app, escolha \"Plugin OBS\"; inicie pelo celular ou pelo painel. Câmera N usa a porta 9001+N.",
+	obs_properties_add_text(props, "code", ("Código de pareamento: " + pairing::shown()).c_str(), OBS_TEXT_INFO);
+	obs_properties_add_button2(
+		props, "renew", "Gerar outro código (os celulares terão de digitar o novo)",
+		[](obs_properties_t *all, obs_property_t *, void *) {
+			pairing::renew();
+			obs_property_set_description(obs_properties_get(all, "code"),
+						     ("Código de pareamento: " + pairing::shown()).c_str());
+			return true;
+		},
+		nullptr);
+	obs_properties_add_text(props, "help", "Para parear, use \"Parear celular (QR)\" no painel LanCam e, no app, Ajustes → Ler QR do OBS (ou digite o código). Câmera N usa a porta 9001+N.",
 				OBS_TEXT_INFO);
 	return props;
 }
@@ -740,6 +863,7 @@ bool obs_module_load(void)
 	WSADATA wsa;
 	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
 		return false;
+	pairing::load();
 	static obs_source_info info{};
 	info.id = "lancam_source";
 	info.type = OBS_SOURCE_TYPE_INPUT;
@@ -756,6 +880,7 @@ bool obs_module_load(void)
 
 	panel.cameras = camerasJson;
 	panel.command = queueCommand;
+	panel.qr = pairingQr;
 	if (panel.start())
 		LOG(LOG_INFO, "painel das câmeras em http://127.0.0.1:%u", PanelServer::PORT);
 	else

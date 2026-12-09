@@ -30,5 +30,7 @@ dependencies {
     implementation("io.ktor:ktor-network:3.5.2")
     implementation("io.ktor:ktor-network-tls:3.5.2")
     implementation("androidx.annotation:annotation:1.10.0")
+    // Leitura do QR de pareamento, sem serviços do Google.
+    implementation("com.google.zxing:core:3.5.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 }

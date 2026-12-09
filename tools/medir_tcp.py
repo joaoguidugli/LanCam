@@ -3,6 +3,7 @@
 Uso: python medir_tcp.py [segundos]
 Com a variável PC_SALVAR=arquivo, grava o vídeo recebido (Annex-B) para conferência.
 """
+import hmac
 import os
 import socket
 import struct
@@ -24,6 +25,26 @@ def ler(conexao, n):
     return bytes(partes)
 
 
+def codigo_pareamento():
+    """O da variável LANCAM_CODIGO ou o que o plugin guardou neste PC."""
+    arquivo = os.path.join(os.environ.get("APPDATA", ""), "obs-studio", "plugin_config", "lancam", "pareamento.txt")
+    codigo = os.environ.get("LANCAM_CODIGO") or open(arquivo, encoding="ascii").read()
+    return codigo.replace("-", "").strip().upper().encode()
+
+
+def parear(conexao, codigo):
+    """O lado do plugin no pareamento (docs/protocolo-video.md). Falso se o celular não provar."""
+    if ler(conexao, 4) != b"PCV3":
+        return False
+    celular, pc = ler(conexao, 16), os.urandom(16)
+    desafio = b"\x84" + pc + hmac.digest(codigo, b"pc" + celular + pc, "sha256")
+    conexao.sendall(struct.pack(">I", len(desafio)) + desafio)
+    if struct.unpack(">I", ler(conexao, 4))[0] != 33:
+        return False
+    resposta = ler(conexao, 33)
+    return resposta[0] == 5 and hmac.compare_digest(resposta[1:], hmac.digest(codigo, b"cel" + celular + pc, "sha256"))
+
+
 def medir(segundos):
     threading.Thread(target=responder_relogio, daemon=True).start()
     servidor = socket.create_server(("0.0.0.0", 9002))
@@ -43,7 +64,8 @@ def medir(segundos):
 def receber(conexao, segundos, salvar):
     amostras, inicio, recebidos = [], None, 0
     try:
-        ler(conexao, 4)  # "PCV2"
+        if not parear(conexao, codigo_pareamento()):
+            sys.exit("O celular não provou o código de pareamento.")
         while True:
             mensagem = ler(conexao, struct.unpack(">I", ler(conexao, 4))[0])
             tipo, quadro = mensagem[0], mensagem[1:]
