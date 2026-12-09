@@ -44,6 +44,8 @@ data class Lens(val cameraId: String, val zoom: Float, val label: String) {
 }
 
 /** O que uma câmera declara saber fazer. */
+const val LOW_LATENCY_KEY = "com.mediatek.streamingfeature.hfpsMode"
+
 class CameraCaps(val id: String, private val c: CameraCharacteristics) {
     val facing = c[CameraCharacteristics.LENS_FACING] ?: CameraMetadata.LENS_FACING_BACK
     val isBack = facing == CameraMetadata.LENS_FACING_BACK
@@ -73,6 +75,17 @@ class CameraCaps(val id: String, private val c: CameraCharacteristics) {
     val videoStabilization = c[CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES]
         ?.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true
     val flash = c[CameraCharacteristics.FLASH_INFO_AVAILABLE] == true
+    /**
+     * Modo de baixo atraso dos chips MediaTek: ajuste do fabricante mais um caso de uso do Android.
+     * Encurta o caminho da câmera, mas muda o processamento da imagem; por isso é opcional.
+     */
+    private val hasLowLatency = Build.VERSION.SDK_INT >= 33 &&
+        c.availableSessionKeys?.any { it.name == LOW_LATENCY_KEY } == true &&
+        c[CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES]
+            ?.contains(CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW_VIDEO_STILL.toLong()) == true
+
+    /** Só onde mediu ganho no G86: na traseira a 30 fps. A 60 não muda e na frontal piora. */
+    fun offersLowLatency(fps: Int) = hasLowLatency && isBack && fps == 30
     val zoomRange: Range<Float>? = c[CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE]
     val physicalIds: Set<String> = c.physicalCameraIds
     val level = c[CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL] ?: -1

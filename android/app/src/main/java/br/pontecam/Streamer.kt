@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
@@ -21,6 +22,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
+import android.util.Range
 import android.view.Surface
 import com.pedro.common.ConnectChecker
 import com.pedro.common.VideoCodec
@@ -59,10 +61,12 @@ class Streamer(
     private var lens: Lens,
     private val lenses: List<Lens>,
     private val image: ImageSettings,
+    private val lowLatency: Boolean,
     private val onError: (String) -> Unit,
 ) {
     val bitrate = bitrate.coerceAtMost(profile.maxBitrate)
     private val caps = DeviceCaps.cameras(context).first { it.id == lens.cameraId }
+    private var fast = lowLatency && caps.offersLowLatency(profile.fps)
     private val bitstream = Bitstream.of(profile.codec)
 
     private val thread = HandlerThread("pontecam").apply { start() }
@@ -175,7 +179,7 @@ class Streamer(
     /** Abre a câmera e mostra a prévia. */
     fun open() {
         handler.post {
-            AppLog.i("abrindo câmera ${lens.cameraId} (${lens.label}), $profile a $bitrate bps, $image")
+            AppLog.i("abrindo câmera ${lens.cameraId} (${lens.label}), $profile a $bitrate bps, baixo atraso=$fast, $image")
             runCatching {
                 startEncoder()
                 openCamera()
@@ -295,12 +299,15 @@ class Streamer(
 
     private fun createSession(device: CameraDevice) {
         val surfaces = listOf(preview, encoderSurface!!)
-        device.createCaptureSession(SessionConfiguration(
+        val configuration = SessionConfiguration(
             SessionConfiguration.SESSION_REGULAR,
             surfaces.map { surface ->
                 OutputConfiguration(surface).apply {
                     if (surface == encoderSurface && Build.VERSION.SDK_INT >= 33) {
                         timestampBase = OutputConfiguration.TIMESTAMP_BASE_MONOTONIC
+                        if (fast) {
+                            streamUseCase = CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW_VIDEO_STILL.toLong()
+                        }
                     }
                 }
             },
@@ -310,6 +317,7 @@ class Streamer(
                     if (stopped) return
                     session = s
                     request = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                        if (fast) askLowLatency(this)
                         addTarget(preview)
                         // A estabilização por software segura quadros; fica desligada pela latência.
                         set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
@@ -318,9 +326,26 @@ class Streamer(
                     if (air != null) startSending() else updateTarget()
                 }
 
-                override fun onConfigureFailed(s: CameraCaptureSession) = fail("A câmera recusou $profile")
+                override fun onConfigureFailed(s: CameraCaptureSession) {
+                    if (!fast) return fail("A câmera recusou $profile")
+                    AppLog.w("a câmera recusou o baixo atraso em $profile; abrindo sem ele")
+                    fast = false
+                    createSession(device)
+                }
             },
-        ))
+        )
+        // O ajuste do fabricante precisa valer já na criação da sessão.
+        if (fast) {
+            configuration.setSessionParameters(device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(profile.fps, profile.fps))
+                askLowLatency(this)
+            }.build())
+        }
+        device.createCaptureSession(configuration)
+    }
+
+    private fun askLowLatency(builder: CaptureRequest.Builder) {
+        builder.set(CaptureRequest.Key(LOW_LATENCY_KEY, IntArray::class.java), intArrayOf(1))
     }
 
     /** Aplica os controles de imagem na câmera em funcionamento. */

@@ -48,6 +48,10 @@ celular.
 
 Protocolo em `docs/protocolo-video.md`.
 
+**Baixo atraso:** em **Ajustes**, ou em **Controles** no painel. Tira cerca de 33 ms em 4K30, mas a
+imagem fica com mais contraste e menos detalhe fino. Vem desligado e só aparece em aparelhos com o
+modo (testado no G86), na câmera traseira a 30 fps. Ligar ou desligar reabre a câmera; se estiver
+gravando, começa um arquivo novo.
 ## Problemas em outros celulares
 
 Em **Ajustes**, ligar **Registro de problemas**, repetir o que deu errado e tocar em

@@ -77,6 +77,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var recordInfo: TextView
     @Volatile private var publishedControls = "[]"
     private lateinit var audioSlot: FrameLayout
+    private lateinit var latencySlot: LinearLayout
 
     // O que o aparelho oferece e o que está escolhido.
     private var profiles = emptyList<Profile>()
@@ -201,6 +202,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     lenses.indexOf(lens)) { selectLens(lenses[it]) })
             }
             add(Control.Toggle("blackout", "Tela preta no celular", blackout.visibility == View.VISIBLE, ::setBlackout))
+            if (caps.offersLowLatency(current.fps)) {
+                add(Control.Toggle("lowLatency", "Baixo atraso (muda a imagem)", lowLatencyWanted, ::setLowLatency))
+            }
             add(Control.Toggle("record", "Gravar no celular", recording) {
                 // Comando de longe não abre pedido de permissão na tela: sem microfone, grava só a imagem.
                 if (it) startRecording(askAudio = false) else stopRecording()
@@ -224,8 +228,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         AppLog.i("comando do PC: $text")
         val changed = controls().applyCommand(command)
         if (!changed) return AppLog.w("comando recusado: $text")
-        // Lente, tela preta, gravação e áudio já se resolvem sozinhos; o resto é imagem.
-        if (command.optString("id") !in listOf("lens", "blackout", "record", "audio")) {
+        // Lente, baixo atraso, tela preta, gravação e áudio já se resolvem sozinhos; o resto é imagem.
+        if (command.optString("id") !in listOf("lens", "lowLatency", "blackout", "record", "audio")) {
             applyImageChange()
             showControls()
         } else {
@@ -294,6 +298,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         content.addView(Ui.caption(this, "Codec"))
         codec = Spinner(this)
         content.addView(codec)
+        latencySlot = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(latencySlot)
         content.addView(Ui.caption(this,
             if (DeviceCaps.hasHardwareAv1()) "AV1: o app ainda não envia." else "AV1: este aparelho não codifica."))
         pluginMode = prefs.getBoolean("plugin", false)
@@ -345,6 +351,29 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             background = Ui.rounded(context, Ui.PANEL)
             addView(content)
         }
+    }
+
+    private val lowLatencyWanted get() = prefs.getBoolean("lowLatency", false)
+
+    /** Só aparece nas câmeras que têm o modo. */
+    private fun showLatencyChoice() {
+        latencySlot.removeAllViews()
+        val fps = profile?.fps ?: return
+        if (currentCaps()?.offersLowLatency(fps) != true) return
+        latencySlot.addView(Ui.caption(this, "Baixo atraso"))
+        latencySlot.addView(Ui.pillToggle(this, listOf("Desligado", "Ligado"), if (lowLatencyWanted) 1 else 0) {
+            setLowLatency(it == 1)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 6) })
+        latencySlot.addView(Ui.caption(this, "Responde mais rápido, com mais contraste e menos detalhe fino."))
+    }
+
+    /** Vale já: a câmera é reaberta e, se estava gravando, começa um arquivo novo. */
+    private fun setLowLatency(on: Boolean) {
+        if (on == lowLatencyWanted) return
+        prefs.edit().putBoolean("lowLatency", on).apply()
+        reopenAfter { showControls() }
+        // Depois que o botão terminar de tratar o toque.
+        surfaceView.post { showLatencyChoice() }
     }
 
     private val hasAudioPermission
@@ -578,6 +607,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val current = profile ?: return
         val caps = currentCaps() ?: return
         imagePanel.show(caps, current.fps)
+        showLatencyChoice()
         publishControls()
     }
 
@@ -678,7 +708,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (streamer != null || !surfaceReady || !hasCameraPermission) return
         val currentProfile = profile ?: return
         val currentLens = lens ?: return
-        streamer = Streamer(this, surfaceView.holder.surface, currentProfile, wantedBitrate(), currentLens, lenses, image) {
+        streamer = Streamer(this, surfaceView.holder.surface, currentProfile, wantedBitrate(), currentLens, lenses, image,
+            lowLatencyWanted) {
             message -> runOnUiThread { showStatus(message) }
         }.also {
             it.onFocusFailed = {
