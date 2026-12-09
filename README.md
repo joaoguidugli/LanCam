@@ -1,169 +1,147 @@
 # LanCam
 
-> Nome anterior: PonteCam. Por dentro seguem os nomes antigos (pacote `br.pontecam`, `pontecam.dll`,
-> identificador da fonte e do SEI), para não perder fonte, ajustes e permissões.
+Use um celular Android como câmera do OBS pela rede local, em até 4K, com baixo atraso, tally e
+controle pelo PC. Sem conta, sem assinatura e sem passar pela internet.
 
-Usar o Moto G86 como câmera do OBS, com app próprio, sem anuidade e com o menor atraso possível.
-(Nome provisório.)
+São duas partes, que precisam ser atualizadas juntas:
 
-## Como usar (versão 0.1)
+- **App Android**, que capta, codifica e envia (ou grava) a imagem e o som.
+- **Plugin do OBS**, que recebe, mostra a fonte e traz um painel para comandar os celulares.
 
-1. Compilar e instalar: `powershell -ExecutionPolicy Bypass -File tools\compilar.ps1`
-2. No PC, responder a hora (para o timecode seguir o relógio do PC):
-   `python tools\receptor.py --so-relogio`
-3. No OBS, adicionar uma Fonte de mídia, desmarcar "Arquivo local", entrada
-   `srt://0.0.0.0:9000?mode=listener&latency=40000`, formato `mpegts`.
-4. No app, informar o IP do PC e tocar em Iniciar.
+Versão 0.1, em desenvolvimento. Testado com **um** celular (Moto G86 5G, Android 17) e OBS 32.2.1 no
+Windows 11.
 
-Resultados em `docs/medicoes.md`; timecode em `docs/protocolo-tempo.md`.
+## O que faz
 
-### Com o plugin (recomendado: cerca de 136 ms até o OBS)
-
-1. Instalar o Visual Studio Build Tools com a carga de trabalho C++.
-2. Com o OBS fechado: `powershell -ExecutionPolicy Bypass -File obs-plugin\compilar.ps1`
-3. No OBS, adicionar a fonte **LanCam (celular)**. Não rodar o `receptor.py` junto.
-4. No app, em Ajustes, escolher **Plugin OBS** no seletor de envio e tocar em Iniciar.
-
-**Tally:** borda no celular, **vermelha** quando a fonte está no programa e **verde** quando está só
-na prévia do Modo Estúdio. A fonte continua conectada fora do ar.
-
-**Bateria e temperatura:** no alto da tela do celular (âmbar quando aquece ou a bateria acaba) e, no
-PC, no painel, nas Propriedades da fonte e no log do OBS. Tally e estado no PC existem só no modo
-Plugin OBS.
-
-**Áudio do celular:** em Ajustes, **Enviar áudio do celular ao OBS** (desligado por padrão; pede a
-permissão do microfone). A própria fonte LanCam aparece no mixer, com o som já alinhado à imagem;
-ajuste fino em Propriedades avançadas de áudio. Dá para ligar e desligar pelo painel depois que a
-permissão foi concedida. Só no modo Plugin OBS.
-
-**Gravar no celular:** botão **Gravar**, ou **Controles → Gravar no celular** no painel. Funciona com
-ou sem transmissão e continua se a rede cair. Os arquivos ficam em `Movies/LanCam`, em MP4
-fragmentado (o mesmo vídeo do envio, com AAC 320 kbps): se o app cair, perdem-se só os últimos
-segundos. O nome leva a câmera, a data e o timecode do primeiro quadro, por exemplo
-`LanCam_cam1_2026-12-08_TC20-16-32-04.mp4`. A tela mostra quantos minutos ainda cabem. Trocar de
-lente com outra câmera, de resolução ou sair do app encerra o arquivo.
-
-**Painel das câmeras no OBS:** menu **Painéis** (Docks) → **Painéis de navegador personalizados**;
-nome `LanCam`, endereço `http://127.0.0.1:9020`. Mostra uma ficha por fonte: tally, atraso no
-celular e até o OBS, bateria, temperatura e qualidade. Em **Controles** dá para mudar de longe lente,
-exposição, branco, foco, estabilização, lanterna e tela preta. Iniciar e Parar continuam só no
-celular.
-
-Protocolo em `docs/protocolo-video.md`.
-
-**Iniciar pelo OBS:** no modo plugin, o app aberto fica **em espera**, ligado ao plugin sem mandar
-imagem; o painel tem **Iniciar transmissão** e **Parar transmissão**. Se a rede cair ou o OBS fechar, o
-envio volta sozinho. O app precisa estar na frente, com a tela desbloqueada (a **Tela preta** poupa
-bateria). Em **Ajustes → Iniciar sozinho ao abrir o app**, basta abrir o app para transmitir. Se o IP do
-PC mudar, é preciso corrigir no celular.
-
-**Baixo atraso:** em **Ajustes**, ou em **Controles** no painel. Tira cerca de 33 ms em 4K30, mas a
-imagem fica com mais contraste e menos detalhe fino. Vem desligado e só aparece em aparelhos com o
-modo (testado no G86), na câmera traseira a 30 fps. Ligar ou desligar reabre a câmera; se estiver
-gravando, começa um arquivo novo.
-## Problemas em outros celulares
-
-Em **Ajustes**, ligar **Registro de problemas**, repetir o que deu errado e tocar em
-**Compartilhar registro**. O arquivo (também salvo em `Download/LanCam`) leva o diagnóstico do
-aparelho, os eventos e os erros; não tem imagem nem áudio, mas tem o IP do PC. Se o app fechar
-sozinho, na abertura seguinte ele salva um `pontecam-falha-….txt` na mesma pasta, mesmo com o
-registro desligado.
-
-**Vários celulares:** cada um recebe um número no campo "Câmera nº" do app, e no OBS há uma fonte
-LanCam por celular com o mesmo número (porta 9001 + número). O celular é quem procura o PC, então
-o plugin não precisa do IP dele. Testado com um celular só.
-
-**Outros aparelhos (Android 12 ou mais novo):** o app pergunta ao celular o que ele faz e monta a
-tela com isso: qualidade (4K30 HEVC de preferência), lentes sem perda e controles de imagem. O botão
-**Diagnóstico** mostra o relatório do aparelho, para compartilhar quando algo não aparecer. Só o G86
-foi testado.
-
-**App e plugin andam juntos:** o protocolo mudou na versão 2; ao atualizar um, atualize o outro.
-
-**A tela:**
-
-- A **prévia fica sempre ligada**: dá para enquadrar, focar e ajustar antes de entrar no ar. Iniciar
-  só começa o envio, sem reabrir a câmera.
-- À direita, **Iniciar/Parar**, **Imagem** (controles da câmera) e **Ajustes** (resolução, codec,
-  seletor **Plugin OBS | SRT**, IP, bitrate, câmera nº no plugin ou buffer no SRT, e Diagnóstico, que
-  recomenda a melhor qualidade).
-- **Exposição:** automática; obturador fixo com ISO automático; ISO fixo com obturador automático; ou
-  manual. Nos dois do meio, quem ajusta é a própria câmera quando ela oferece isso (Android 16 em
-  diante); senão é o app, que mede o brilho escolhido pelo automático e o mantém ajustando só o outro
-  valor. O Diagnóstico diz qual dos dois vale no aparelho. O caminho pela câmera ainda não foi
-  testado em aparelho nenhum (o G86 não o oferece). As travas de exposição e de branco começam
-  desligadas sempre que o app é aberto. O que foi testado está em `docs/qa.md`.
-- À esquerda, **Grade** de enquadramento e **Tela preta** (cobre a prévia e baixa o brilho, sem parar
-  o envio; dois toques para voltar).
-- **Tocar na imagem** foca naquele ponto e trava; **toque longo** volta ao automático. Se a câmera não
-  conseguir focar ali, o app volta sozinho ao automático.
-- Durante o envio os botões somem depois de 6 s; o primeiro toque só os traz de volta.
-
-Nada disso aparece no vídeo enviado. Ideias de recursos em `docs/ideias-moblin.md`.
+- Vídeo **4K30** HEVC (ou H.264), 50 Mbps por padrão; 1080p30 e 1080p60 quando o aparelho oferece.
+- **Timecode SMPTE em cada quadro**, no relógio do PC.
+- **Áudio do celular** no OBS, já alinhado à imagem.
+- **Gravação no celular**, com ou sem transmissão.
+- **Tally**: borda vermelha no programa, verde na prévia do Modo Estúdio.
+- **Painel no OBS**: iniciar e parar, estado do aparelho e controles de imagem.
+- Volta sozinho depois de queda de rede ou do OBS.
 
 ## Requisitos
 
-- 3840x2160 a 30 fps, HEVC por hardware.
-- Cabo de rede (hub USB-C com Ethernet e energia) ou Wi-Fi 5 GHz.
-- Bitrate ajustável: começar em 40 Mbps no cabo e 25-35 no Wi-Fi.
-- Menor latência possível.
+- Celular com **Android 12 ou mais novo**. Não há versão para iPhone.
+- PC com **Windows 64 bits** e OBS Studio. O plugin não funciona em Mac nem em Linux.
+- Os dois na mesma rede: Wi-Fi de 5 GHz ou cabo (hub USB-C com Ethernet e energia).
 
-## Latência
+## Instalação
 
-O pedido inicial foi 20-40 ms. Da lente até o OBS isso não deve ser possível a 30 fps:
-um quadro sozinho já dura 33 ms. Estimativas, ainda **não medidas** no G86:
+Ainda não há versão pronta para baixar; compila-se do código.
 
-| Etapa | Estimativa |
+**App** (precisa do Android Studio com SDK 37 e do celular com depuração USB):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\compilar.ps1
+```
+
+**Plugin** (precisa do Git e do Visual Studio Build Tools com C++; feche o OBS antes):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File obs-plugin\compilar.ps1
+```
+
+Na primeira vez, o script baixa os cabeçalhos do OBS e as bibliotecas do FFmpeg.
+
+**APK para distribuir**, assinado com a sua chave: `tools\assinar_apk.ps1`. Sem chave, ele mostra como
+criar uma. O APK assinado não instala por cima do compilado para testes: desinstale antes.
+
+## Primeiro uso
+
+1. No OBS, adicione a fonte **LanCam (celular)**.
+2. No OBS, abra **Docas → Docas de navegador personalizadas** e crie uma com o nome `LanCam` e o
+   endereço `http://127.0.0.1:9020`.
+3. No app, em **Ajustes**, escolha **Plugin OBS** e informe o **IP do PC**.
+4. Toque em **Iniciar** no celular, ou clique em **Iniciar transmissão** no painel.
+
+Se não conectar, confira se o firewall do Windows permite o OBS em redes privadas.
+
+## No celular
+
+A prévia fica sempre ligada: dá para enquadrar, focar e ajustar antes de entrar no ar. Nada da tela
+aparece no vídeo.
+
+| Onde | O que há |
 |---|---|
-| Sensor e processamento da câmera | 40-80 ms |
-| Codificação HEVC | 15-35 ms |
-| Rede por cabo | menos de 5 ms |
-| Decodificação no PC | 5-15 ms |
-| Composição e tela do OBS | 17-50 ms |
+| Direita | **Iniciar/Parar**, **Gravar**, **Imagem** e **Ajustes** |
+| Esquerda | **Grade** e **Tela preta** (baixa o brilho sem parar o envio; dois toques para voltar) |
+| Imagem | exposição (automática, obturador fixo, ISO fixo ou manual), branco, foco, estabilização, lanterna |
+| Toque na imagem | foca e trava no ponto; toque longo volta ao automático |
+| Ajustes | resolução, codec, envio, IP, bitrate, número da câmera, áudio, início automático, diagnóstico e registro |
 
-Metas: **máxima qualidade e mínimo atraso**, sem teto fixo. Os números abaixo são o primeiro
-marco, não o ponto de parada.
+Durante o envio os botões somem depois de 6 s; o primeiro toque só os traz de volta.
 
-- Atraso: reduzir etapa por etapa, medindo cada mudança. Primeiro marco: até 50 ms do
-  codificador ao PC e menos de 120 ms da lente à tela.
-- Qualidade: o maior bitrate que o G86 sustentar sem perder quadros nem reduzir o desempenho
-  por calor. O codificador do G86 é só 8 bits (ver `docs/g86-capacidades.md`).
-- Modo adotado: **4K30**. O atraso é reduzido dentro dele; 1080p60 fica como opção futura.
+**Espera e início pelo PC.** Com o app aberto, o celular fica ligado ao plugin sem mandar imagem, e o
+painel pode iniciar a transmissão. O app precisa estar na frente, com a tela desbloqueada. Com
+**Iniciar sozinho ao abrir o app**, basta abri-lo. Se o IP do PC mudar, é preciso corrigir no celular.
 
-Atraso constante se compensa no áudio do OBS, para manter a boca sincronizada.
+**Baixo atraso** (em Ajustes ou no painel). Tira cerca de 33 ms em 4K30, mas a imagem fica com mais
+contraste e menos detalhe fino. Vem desligado e só aparece na câmera traseira a 30 fps de aparelhos que
+têm o modo (visto no G86, com chip MediaTek).
 
-> **Prioridade para reduzir o atraso:** os próximos ajustes têm de atacar a **câmera e o
-> codificador**, não só a rede. Linha de base da versão 0.1: 93 ms da exposição ao quadro
-> codificado e 116 ms dali até chegar ao PC (`docs/medicoes.md`).
+**Áudio.** Desligado por padrão; ligue em Ajustes e conceda a permissão do microfone. A fonte LanCam
+passa a aparecer no mixer do OBS.
 
-> **Regra:** reduzir o atraso **sem mexer na qualidade da imagem** (nada de trocar resolução,
-> bitrate, redução de ruído, nitidez ou exposição para ganhar milissegundos).
+**Gravação.** Botão **Gravar** ou painel. Os arquivos ficam em `Movies/LanCam`, em MP4 fragmentado (o
+mesmo vídeo do envio, com AAC 320 kbps): se o app cair, perdem-se só os últimos segundos. O nome leva a
+câmera, a data e o timecode do primeiro quadro, como `LanCam_cam1_2026-12-08_TC20-16-32-04.mp4`. A 4K
+são cerca de 22 GB por hora. Trocar de resolução, de câmera ou sair do app encerra o arquivo.
 
-## Próximos passos
+## No painel do OBS
 
-1. **Feito (0.1):** plugin do OBS (envio direto, decodificação por hardware com baixo atraso,
-   exibição sem fila, timecode no log). A conferir: sincronia automática do áudio.
-2. **Em seguida:** reduzir o tempo da **câmera** (cerca de 89 ms, a maior parcela que sobra),
-   sem mexer na qualidade da imagem.
+Uma ficha por fonte, com tally, atraso no celular e até o OBS, bateria, temperatura, qualidade, áudio e
+gravação, além do botão de iniciar e parar. Em **Controles**: lente, baixo atraso, tela preta,
+gravação, imagem e áudio. Resolução, codec e bitrate só se mudam no celular. O painel responde apenas
+ao próprio PC.
 
-## Arquitetura
+**Vários celulares:** dê a cada um um número em **Câmera nº** (1 a 8) e crie uma fonte com o mesmo
+número. Ainda não testado com mais de um.
 
-- `android/`: app em Kotlin (Camera2 + MediaCodec em modo de baixa latência).
-- `obs-plugin/`: fonte do OBS e painel das câmeras.
-- `docs/`: medições e decisões.
+## Atraso medido
 
-## Fases
+Em 4K30 HEVC, por Wi-Fi, da captura até o OBS: cerca de **125 a 140 ms**, ou **90 a 105 ms** com baixo
+atraso. Não inclui a tela do monitor. O método e os demais números estão em
+[docs/medicoes.md](docs/medicoes.md).
 
-1. **Validar o aparelho:** resoluções e fps liberados para apps de terceiros (scrcpy).
-2. **Básico:** app envia 4K30 HEVC por SRT para a Fonte de mídia do OBS. Medir o atraso.
-3. **Baixa latência:** transporte UDP próprio e plugin do OBS, sem buffer de reprodução.
-4. **Ajustes:** controles de foco, exposição, balanço de branco, bitrate; aquecimento em gravação longa.
+Regra do projeto: reduzir o atraso **sem piorar a imagem por padrão**. O que troca qualidade por tempo
+é opcional.
 
-## Ambiente (verificado em 08/12/2026)
+## Sem o plugin (SRT)
 
-- Presentes: Git, Java, OBS Studio, Visual Studio (pasta), FFmpeg.
-- Android Studio e SDK instalados (`%LOCALAPPDATA%\Android\Sdk`: platform 37, build-tools 36.0.0).
-- CMake não está no PATH (só na fase 3).
+Também envia por SRT para uma **Fonte de mídia** do OBS, com mais atraso e sem tally, painel nem áudio.
+
+1. No PC, responda a hora para o timecode: `python tools\receptor.py --so-relogio`
+2. Na Fonte de mídia, desmarque "Arquivo local"; entrada
+   `srt://0.0.0.0:9000?mode=listener&latency=40000`, formato `mpegts`.
+3. No app, em Ajustes, escolha **SRT**, informe o IP e toque em **Iniciar**.
+
+## Se algo der errado
+
+Em **Ajustes**, ligue **Registro de problemas**, repita o erro e toque em **Compartilhar registro**. O
+arquivo (também em `Download/LanCam`) leva o diagnóstico do aparelho, os eventos e os erros; não tem
+imagem nem áudio, mas tem o IP do PC. Se o app fechar sozinho, ele salva um `lancam-falha-….txt` na
+mesma pasta na abertura seguinte.
+
+O botão **Diagnóstico** mostra o que o aparelho oferece; o app monta a tela a partir disso.
+
+## O que falta
+
+- Testar em outros aparelhos, com vários celulares e em uso longo (calor, bateria e som).
+- Versões prontas para baixar (APK e instalador do plugin).
+- Sincronia de microfones externos, que será um plugin separado.
+
+O que já foi testado está em [docs/qa.md](docs/qa.md).
+
+## Código
+
+| Pasta | Conteúdo |
+|---|---|
+| `android/` | app em Kotlin (Camera2 e MediaCodec) |
+| `obs-plugin/` | fonte do OBS e painel, em C++ |
+| `tools/` | compilação, assinatura e medidores |
+| `docs/` | protocolos ([vídeo](docs/protocolo-video.md), [tempo](docs/protocolo-tempo.md)), medições, testes e plano |
 
 ## Licença
 

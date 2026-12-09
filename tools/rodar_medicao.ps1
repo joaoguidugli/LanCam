@@ -12,9 +12,9 @@ $saida = [IO.Path]::GetTempFileName(); $erros = [IO.Path]::GetTempFileName()
 $processo = Start-Process python -ArgumentList "-u `"$PSScriptRoot\$Medidor`" $Segundos" `
     -PassThru -WindowStyle Hidden -RedirectStandardOutput $saida -RedirectStandardError $erros
 
-& $adb shell am force-stop br.pontecam
+& $adb shell am force-stop br.lancam
 & $adb logcat -c
-& $adb shell "am start -n br.pontecam/.MainActivity $Extras" | Out-Null
+& $adb shell "am start -n br.lancam/.MainActivity $Extras" | Out-Null
 $tela = (& $adb shell "sleep 3; uiautomator dump /sdcard/pc_ui.xml >/dev/null; cat /sdcard/pc_ui.xml; rm /sdcard/pc_ui.xml") -join ''
 $botao = [regex]::Match($tela, 'text="(?i:Iniciar)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')
 if ($botao.Success) {
@@ -25,7 +25,7 @@ if ($botao.Success) {
     Write-Output 'Botão Iniciar não encontrado (tela bloqueada?).'
     taskkill /PID $processo.Id /T /F | Out-Null
 }
-& $adb shell am force-stop br.pontecam
+& $adb shell am force-stop br.lancam
 Get-Content $saida -Encoding UTF8
 Get-Content $erros -Encoding UTF8 | Select-Object -First 8
 Remove-Item $saida, $erros

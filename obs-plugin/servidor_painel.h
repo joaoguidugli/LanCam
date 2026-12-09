@@ -148,7 +148,7 @@ private:
 		} else if (line.rfind("GET /api/cameras ", 0) == 0) {
 			reply(client, "200 OK", "application/json", cameras());
 		} else if (line.rfind("POST /api/command?camera=", 0) == 0) {
-			if (header(head, "x-pontecam") != "1")
+			if (header(head, "x-lancam") != "1")
 				return reply(client, "403 Forbidden", "text/plain", "");
 			int camera = std::atoi(line.c_str() + 25);
 			bool ok = command(camera, request.substr(headEnd + 4, length));

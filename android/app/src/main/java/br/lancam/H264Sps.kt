@@ -1,4 +1,4 @@
-package br.pontecam
+package br.lancam
 
 import java.io.ByteArrayOutputStream
 

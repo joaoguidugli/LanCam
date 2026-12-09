@@ -1,4 +1,4 @@
-"""Lê a hora de captura gravada em um arquivo recebido da PonteCam (docs/protocolo-tempo.md).
+"""Lê a hora de captura gravada em um arquivo recebido da LanCam (docs/protocolo-tempo.md).
 
 Uso: python ler_tempo.py recebido.ts
 """
@@ -6,7 +6,7 @@ import struct
 import subprocess
 import sys
 
-UUID = b"PonteCam-tempo-1"
+UUID = b"LanCam-tempo-001"
 
 
 def ler(caminho):

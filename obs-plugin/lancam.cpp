@@ -37,7 +37,7 @@ namespace {
 constexpr uint16_t VIDEO_PORT = 9002;
 constexpr uint16_t CLOCK_PORT = 9001;
 constexpr uint32_t MAX_FRAME = 8 * 1024 * 1024;
-const char UUID[] = "PonteCam-tempo-1";
+const char UUID[] = "LanCam-tempo-001";
 // Tipos de mensagem do protocolo de vídeo.
 constexpr uint8_t MSG_HELLO = 1;
 constexpr uint8_t MSG_VIDEO = 2;
@@ -54,7 +54,7 @@ constexpr float TALLY_CHECK_SECONDS = 0.2f;
 constexpr uint64_t HEARTBEAT_NS = 2000000000ULL;
 constexpr DWORD SILENCE_MS = 6000;
 
-struct PonteCam {
+struct LanCam {
 	obs_source_t *source = nullptr;
 	std::atomic<bool> running{true};
 	std::atomic<SOCKET> listener{INVALID_SOCKET};
@@ -87,7 +87,7 @@ struct PonteCam {
 
 // Todas as fontes abertas, para o painel. Ordem das travas: esta antes da settingsLock.
 std::mutex registryLock;
-std::vector<PonteCam *> registry;
+std::vector<LanCam *> registry;
 PanelServer panel;
 
 uint64_t unixMicros()
@@ -185,7 +185,7 @@ AVPixelFormat chooseFormat(AVCodecContext *, const AVPixelFormat *formats)
 	return formats[0];
 }
 
-bool openDecoder(PonteCam *cam, AVCodecID id)
+bool openDecoder(LanCam *cam, AVCodecID id)
 {
 	const AVCodec *decoder = avcodec_find_decoder(id);
 	if (!decoder)
@@ -203,7 +203,7 @@ bool openDecoder(PonteCam *cam, AVCodecID id)
 	return avcodec_open2(cam->codec, decoder, nullptr) == 0;
 }
 
-void closeDecoder(PonteCam *cam)
+void closeDecoder(LanCam *cam)
 {
 	av_packet_free(&cam->packet);
 	av_frame_free(&cam->frame);
@@ -233,7 +233,7 @@ uint64_t captureTime(const uint8_t *data, size_t size)
 	return n < 28 ? 0 : readBigEndian(fields + 20, 8);
 }
 
-void report(PonteCam *cam, uint64_t captured, const AVFrame *decoded)
+void report(LanCam *cam, uint64_t captured, const AVFrame *decoded)
 {
 	uint64_t now = unixMicros();
 	if (captured && now > captured)
@@ -253,7 +253,7 @@ void report(PonteCam *cam, uint64_t captured, const AVFrame *decoded)
 	LOG(LOG_INFO, "atraso até o OBS %.1f ms, TC %s", median / 1000.0, timecode);
 }
 
-void decode(PonteCam *cam, std::vector<uint8_t> &data, uint32_t size)
+void decode(LanCam *cam, std::vector<uint8_t> &data, uint32_t size)
 {
 	cam->packet->data = data.data();
 	cam->packet->size = int(size);
@@ -290,7 +290,7 @@ void decode(PonteCam *cam, std::vector<uint8_t> &data, uint32_t size)
 }
 
 // Bloco de som: [hora de captura u64][canais u8][PCM 16 bits, 48 kHz].
-void playAudio(PonteCam *cam, const std::vector<uint8_t> &data, uint32_t size)
+void playAudio(LanCam *cam, const std::vector<uint8_t> &data, uint32_t size)
 {
 	if (size <= 9)
 		return;
@@ -328,7 +328,7 @@ void playAudio(PonteCam *cam, const std::vector<uint8_t> &data, uint32_t size)
 }
 
 // Sem som há um segundo: a fonte sai do mixer.
-void stopAudio(PonteCam *cam)
+void stopAudio(LanCam *cam)
 {
 	if (cam->lastAudio) {
 		cam->lastAudio = 0;
@@ -376,7 +376,7 @@ void sendMessage(SOCKET s, uint8_t type, const std::string &payload)
 }
 
 // Lê a apresentação do celular, abre o decodificador certo e responde.
-bool handshake(PonteCam *cam, std::vector<uint8_t> &data)
+bool handshake(LanCam *cam, std::vector<uint8_t> &data)
 {
 	uint8_t magic[4];
 	uint8_t type = 0;
@@ -411,7 +411,7 @@ bool handshake(PonteCam *cam, std::vector<uint8_t> &data)
 }
 
 // O que o celular informa de si a cada 2 s.
-void phoneStatus(PonteCam *cam, const std::vector<uint8_t> &data)
+void phoneStatus(LanCam *cam, const std::vector<uint8_t> &data)
 {
 	obs_data_t *status = obs_data_create_from_json(reinterpret_cast<const char *>(data.data()));
 	if (!status)
@@ -443,7 +443,7 @@ int waitData(SOCKET s)
 	return select(0, &set, nullptr, nullptr, &timeout);
 }
 
-void videoLoop(PonteCam *cam)
+void videoLoop(LanCam *cam)
 {
 	cam->listener = openSocket(SOCK_STREAM, cam->port);
 	if (cam->listener == INVALID_SOCKET || listen(cam->listener, 1) != 0)
@@ -566,7 +566,7 @@ void checkTally(void *param)
 	auto *weak = static_cast<obs_weak_source_t *>(param);
 	obs_source_t *source = obs_weak_source_get_source(weak);
 	if (source) {
-		auto *cam = static_cast<PonteCam *>(obs_obj_get_data(source));
+		auto *cam = static_cast<LanCam *>(obs_obj_get_data(source));
 		if (cam) {
 			// "Ativa" é aparecer na saída do programa; continua conectada de qualquer forma.
 			cam->tally = obs_source_active(source) ? TALLY_PROGRAM
@@ -580,7 +580,7 @@ void checkTally(void *param)
 
 void tick(void *data, float seconds)
 {
-	auto *cam = static_cast<PonteCam *>(data);
+	auto *cam = static_cast<LanCam *>(data);
 	cam->sinceTallyCheck += seconds;
 	if (cam->sinceTallyCheck < TALLY_CHECK_SECONDS)
 		return;
@@ -594,13 +594,13 @@ uint16_t portFor(obs_data_t *settings)
 	return uint16_t(VIDEO_PORT - 1 + std::clamp<long long>(obs_data_get_int(settings, "camera"), 1, 8));
 }
 
-void startVideo(PonteCam *cam)
+void startVideo(LanCam *cam)
 {
 	cam->running = true;
 	cam->videoThread = std::thread(videoLoop, cam);
 }
 
-void stopVideo(PonteCam *cam)
+void stopVideo(LanCam *cam)
 {
 	cam->running = false;
 	closeAtomic(cam->listener);
@@ -630,7 +630,7 @@ std::string camerasJson()
 {
 	std::lock_guard<std::mutex> list(registryLock);
 	std::string out = "[";
-	for (PonteCam *cam : registry) {
+	for (LanCam *cam : registry) {
 		std::lock_guard<std::mutex> guard(cam->settingsLock);
 		if (out.size() > 1)
 			out += ',';
@@ -654,7 +654,7 @@ bool queueCommand(int number, const std::string &command)
 		return false;
 	obs_data_release(valid);
 	std::lock_guard<std::mutex> list(registryLock);
-	for (PonteCam *cam : registry) {
+	for (LanCam *cam : registry) {
 		std::lock_guard<std::mutex> guard(cam->settingsLock);
 		if (cam->port - VIDEO_PORT + 1 != number || cam->hello.empty() || cam->commands.size() >= 32)
 			continue;
@@ -666,7 +666,7 @@ bool queueCommand(int number, const std::string &command)
 
 void update(void *data, obs_data_t *settings)
 {
-	auto *cam = static_cast<PonteCam *>(data);
+	auto *cam = static_cast<LanCam *>(data);
 	if (portFor(settings) != cam->port) {
 		stopVideo(cam);
 		{
@@ -679,7 +679,7 @@ void update(void *data, obs_data_t *settings)
 
 void *create(obs_data_t *settings, obs_source_t *source)
 {
-	auto *cam = new PonteCam();
+	auto *cam = new LanCam();
 	cam->source = source;
 	cam->port = portFor(settings);
 	obs_source_set_async_unbuffered(source, true);
@@ -696,7 +696,7 @@ void *create(obs_data_t *settings, obs_source_t *source)
 
 void destroy(void *data)
 {
-	auto *cam = static_cast<PonteCam *>(data);
+	auto *cam = static_cast<LanCam *>(data);
 	{
 		std::lock_guard<std::mutex> list(registryLock);
 		registry.erase(std::remove(registry.begin(), registry.end(), cam), registry.end());
@@ -706,7 +706,7 @@ void destroy(void *data)
 	delete cam;
 }
 
-std::string stateLine(PonteCam *cam)
+std::string stateLine(LanCam *cam)
 {
 	std::lock_guard<std::mutex> guard(cam->settingsLock);
 	return cam->phoneState.empty() ? "Celular: não conectado" : "Celular: " + cam->phoneState;
@@ -716,13 +716,13 @@ obs_properties_t *properties(void *data)
 {
 	obs_properties_t *props = obs_properties_create();
 	if (data) {
-		auto *cam = static_cast<PonteCam *>(data);
+		auto *cam = static_cast<LanCam *>(data);
 		obs_properties_add_text(props, "state", stateLine(cam).c_str(), OBS_TEXT_INFO);
 		obs_properties_add_button2(
 			props, "refresh", "Atualizar bateria e temperatura",
 			[](obs_properties_t *all, obs_property_t *, void *param) {
 				obs_property_set_description(obs_properties_get(all, "state"),
-							     stateLine(static_cast<PonteCam *>(param)).c_str());
+							     stateLine(static_cast<LanCam *>(param)).c_str());
 				return true;
 			},
 			cam);
@@ -741,7 +741,7 @@ bool obs_module_load(void)
 	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
 		return false;
 	static obs_source_info info{};
-	info.id = "pontecam_source";
+	info.id = "lancam_source";
 	info.type = OBS_SOURCE_TYPE_INPUT;
 	info.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_DO_NOT_DUPLICATE;
 	info.get_name = [](void *) { return "LanCam (celular)"; };

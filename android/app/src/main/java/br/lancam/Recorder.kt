@@ -1,4 +1,4 @@
-package br.pontecam
+package br.lancam
 
 import android.content.ContentValues
 import android.content.Context

@@ -3,11 +3,11 @@ plugins {
 }
 
 android {
-    namespace = "br.pontecam"
+    namespace = "br.lancam"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "br.pontecam"
+        applicationId = "br.lancam"
         minSdk = 31
         targetSdk = 37
         versionCode = 1

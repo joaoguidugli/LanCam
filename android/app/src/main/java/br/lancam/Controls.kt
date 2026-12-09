@@ -1,4 +1,4 @@
-package br.pontecam
+package br.lancam
 
 import android.hardware.camera2.CameraMetadata
 import org.json.JSONArray

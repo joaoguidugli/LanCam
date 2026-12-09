@@ -17,7 +17,7 @@ import time
 
 from receptor import responder_relogio
 
-UUID = b"PonteCam-tempo-1"
+UUID = b"LanCam-tempo-001"
 AQUECIMENTO = 5  # segundos iniciais descartados
 
 

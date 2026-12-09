@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PonteCam"
+rootProject.name = "LanCam"
 include(":app")

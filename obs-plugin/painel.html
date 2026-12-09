@@ -100,7 +100,7 @@ async function send(card, id, value) {
 	try {
 		await fetch("/api/command?camera=" + card.number, {
 			method: "POST",
-			headers: { "X-PonteCam": "1", "Content-Type": "application/json" },
+			headers: { "X-LanCam": "1", "Content-Type": "application/json" },
 			body: JSON.stringify({ id, valor: value }),
 		});
 	} catch (error) { /* o próximo ciclo mostra o estado real */ }

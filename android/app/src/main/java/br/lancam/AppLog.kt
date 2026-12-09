@@ -1,4 +1,4 @@
-package br.pontecam
+package br.lancam
 
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
@@ -22,7 +22,7 @@ import java.util.concurrent.Executors
  * seguinte, copiada para Downloads, para haver o que enviar mesmo que o app nem consiga abrir.
  */
 object AppLog {
-    private const val TAG = "PonteCam"
+    private const val TAG = "LanCam"
     private const val FOLDER = "LanCam"
     private const val MAX_BYTES = 1_000_000L   // guarda este arquivo e o anterior
 

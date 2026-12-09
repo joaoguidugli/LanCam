@@ -1,4 +1,4 @@
-package br.pontecam
+package br.lancam
 
 import android.graphics.Bitmap
 import android.graphics.Color

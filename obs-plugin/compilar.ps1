@@ -55,12 +55,12 @@ Set-Content "$build\painel_html.h" @('#pragma once', 'static const unsigned char
 
 cl /nologo /LD /O2 /EHsc /std:c++17 /MD /utf-8 /DNOMINMAX `
     /I "$build" /I "$dev\obs-studio\libobs"/I "$dev\obs-studio\deps\w32-pthreads" /I "$dev\deps\include" `
-    "$PSScriptRoot\pontecam.cpp" /Fo"$build\\" /Fe"$build\pontecam.dll" `
+    "$PSScriptRoot\lancam.cpp" /Fo"$build\\" /Fe"$build\lancam.dll" `
     /link "$dev\obs.lib" "$dev\deps\lib\avcodec.lib" "$dev\deps\lib\avutil.lib" ws2_32.lib
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if (Get-Process obs64 -ErrorAction SilentlyContinue) { throw 'Feche o OBS para instalar o plugin.' }
-$dest = "$env:ProgramData\obs-studio\plugins\pontecam\bin\64bit"
+$dest = "$env:ProgramData\obs-studio\plugins\lancam\bin\64bit"
 New-Item -ItemType Directory -Force $dest | Out-Null
-Copy-Item "$build\pontecam.dll" $dest -Force
+Copy-Item "$build\lancam.dll" $dest -Force
 Write-Output "Plugin instalado em $dest"

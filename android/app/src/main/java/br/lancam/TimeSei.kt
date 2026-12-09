@@ -1,4 +1,4 @@
-package br.pontecam
+package br.lancam
 
 import java.nio.ByteBuffer
 import java.util.TimeZone
@@ -38,10 +38,10 @@ class TimecodeClock(private val fps: Int) {
     }
 }
 
-/** Dados da PonteCam no SEI "user data unregistered", iguais em qualquer codec. */
+/** Dados da LanCam no SEI "user data unregistered", iguais em qualquer codec. */
 object TimeSei {
 
-    private val UUID = "PonteCam-tempo-1".toByteArray()
+    private val UUID = "LanCam-tempo-001".toByteArray()
 
     fun userData(
         frame: Int, monoUs: Long, utcUs: Long, pcUs: Long, rttUs: Long, encodedUs: Long,

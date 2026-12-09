@@ -1,4 +1,4 @@
-package br.pontecam
+package br.lancam
 
 import android.content.Context
 import android.graphics.Rect

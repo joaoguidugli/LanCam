@@ -1,4 +1,4 @@
-package br.pontecam
+package br.lancam
 
 import android.media.MediaFormat
 import java.io.ByteArrayOutputStream

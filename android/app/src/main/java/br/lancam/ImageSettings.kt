@@ -1,4 +1,4 @@
-package br.pontecam
+package br.lancam
 
 import android.content.SharedPreferences
 import android.hardware.camera2.CaptureRequest

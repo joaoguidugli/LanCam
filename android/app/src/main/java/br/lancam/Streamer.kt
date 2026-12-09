@@ -1,4 +1,4 @@
-package br.pontecam
+package br.lancam
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -69,7 +69,7 @@ class Streamer(
     private var fast = lowLatency && caps.offersLowLatency(profile.fps)
     private val bitstream = Bitstream.of(profile.codec)
 
-    private val thread = HandlerThread("pontecam").apply { start() }
+    private val thread = HandlerThread("lancam").apply { start() }
     private val handler = Handler(thread.looper)
     private val executor = Executor { handler.post(it) }
     private val timecodes = TimecodeClock(profile.fps)
@@ -640,7 +640,7 @@ class Streamer(
                     it.setOnlyVideo(true)
                     it.setLatency(link.latencyMs)
                     it.setReTries(1000)
-                    it.connect("srt://${link.host}:${link.srtPort}/pontecam")
+                    it.connect("srt://${link.host}:${link.srtPort}/lancam")
                 }
             }
         }

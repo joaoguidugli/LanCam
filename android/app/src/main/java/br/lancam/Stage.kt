@@ -1,4 +1,4 @@
-package br.pontecam
+package br.lancam
 
 import android.annotation.SuppressLint
 import android.content.Context
