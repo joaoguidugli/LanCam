@@ -164,3 +164,8 @@ Atraso constante se compensa no áudio do OBS, para manter a boca sincronizada.
 - Presentes: Git, Java, OBS Studio, Visual Studio (pasta), FFmpeg.
 - Android Studio e SDK instalados (`%LOCALAPPDATA%\Android\Sdk`: platform 37, build-tools 36.0.0).
 - CMake não está no PATH (só na fase 3).
+
+## Licença
+
+Copyright (C) 2026 joaoguidugli. Software livre sob a [GNU GPL versão 3 ou posterior](LICENSE), sem
+qualquer garantia. Componentes de terceiros: [TERCEIROS.md](TERCEIROS.md).

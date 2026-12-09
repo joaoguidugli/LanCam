@@ -7,3 +7,4 @@ local.properties
 *.jks
 *.mkv
 *.mp4
+dist/
