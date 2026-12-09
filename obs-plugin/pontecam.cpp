@@ -1,5 +1,5 @@
 // Fonte "PonteCam" para o OBS: recebe o celular por TCP, decodifica HEVC ou H.264 por hardware com
-// baixo atraso, mostra sem fila e (opcionalmente) ajusta o atraso de uma fonte de áudio.
+// baixo atraso e mostra sem fila.
 // Se o celular mandar o som dele, entrega-o alinhado com a imagem.
 // Avisa o celular do tally e serve o painel das câmeras (estado e controle remoto).
 // Protocolos: docs/protocolo-video.md e docs/protocolo-tempo.md.
@@ -50,6 +50,9 @@ constexpr int TALLY_OFF = 0;
 constexpr int TALLY_PREVIEW = 1;
 constexpr int TALLY_PROGRAM = 2;
 constexpr float TALLY_CHECK_SECONDS = 0.2f;
+// O celular manda ao menos o estado a cada 2 s; o plugin repete o tally no mesmo ritmo.
+constexpr uint64_t HEARTBEAT_NS = 2000000000ULL;
+constexpr DWORD SILENCE_MS = 6000;
 
 struct PonteCam {
 	obs_source_t *source = nullptr;
@@ -60,8 +63,6 @@ struct PonteCam {
 	uint16_t port = VIDEO_PORT;
 
 	std::mutex settingsLock;
-	std::string audioName;
-	int64_t trimMs = 0;
 	std::string phoneState; // bateria e temperatura, em texto; vazio sem celular
 	bool heating = false;
 	// Para o painel: o JSON que o celular mandou e os comandos esperando envio.
@@ -250,27 +251,6 @@ void report(PonteCam *cam, uint64_t captured, const AVFrame *decoded)
 	if (side)
 		av_timecode_make_smpte_tc_string(timecode, reinterpret_cast<const uint32_t *>(side->data)[1], 1);
 	LOG(LOG_INFO, "atraso até o OBS %.1f ms, TC %s", median / 1000.0, timecode);
-
-	std::string name;
-	int64_t trim;
-	{
-		std::lock_guard<std::mutex> guard(cam->settingsLock);
-		name = cam->audioName;
-		trim = cam->trimMs;
-	}
-	if (name.empty())
-		return;
-	obs_source_t *audio = obs_get_source_by_name(name.c_str());
-	if (!audio)
-		return;
-	// O vídeo ainda espera, em média, um quadro do OBS até ser composto.
-	int64_t target = median * 1000 + int64_t(obs_get_frame_interval_ns()) + trim * 1000000;
-	target = std::max<int64_t>(target, 0);
-	if (std::llabs(obs_source_get_sync_offset(audio) - target) > 5000000) {
-		obs_source_set_sync_offset(audio, target);
-		LOG(LOG_INFO, "áudio \"%s\" atrasado em %.0f ms", name.c_str(), target / 1e6);
-	}
-	obs_source_release(audio);
 }
 
 void decode(PonteCam *cam, std::vector<uint8_t> &data, uint32_t size)
@@ -422,7 +402,7 @@ bool handshake(PonteCam *cam, std::vector<uint8_t> &data)
 		LOG(LOG_ERROR, "codec desconhecido: %s", codec.c_str());
 		return false;
 	}
-	sendMessage(cam->client, MSG_WELCOME, "{\"protocolo\":2}");
+	sendMessage(cam->client, MSG_WELCOME, "{\"protocolo\":2,\"pulso\":2}");
 	{
 		std::lock_guard<std::mutex> guard(cam->settingsLock);
 		cam->hello = text;
@@ -453,6 +433,16 @@ void phoneStatus(PonteCam *cam, const std::vector<uint8_t> &data)
 	cam->status = reinterpret_cast<const char *>(data.data());
 }
 
+// Há o que ler? Espera pouco, para os comandos saírem mesmo com o celular em espera.
+int waitData(SOCKET s)
+{
+	fd_set set;
+	FD_ZERO(&set);
+	FD_SET(s, &set);
+	timeval timeout{0, 100000};
+	return select(0, &set, nullptr, nullptr, &timeout);
+}
+
 void videoLoop(PonteCam *cam)
 {
 	cam->listener = openSocket(SOCK_STREAM, cam->port);
@@ -463,20 +453,38 @@ void videoLoop(PonteCam *cam)
 		cam->client = accept(cam->listener, nullptr, nullptr);
 		if (cam->client == INVALID_SOCKET)
 			continue;
+		// Sem isto, um celular que some da rede prende a porta e não consegue voltar.
+		DWORD limit = SILENCE_MS;
+		setsockopt(cam->client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&limit), sizeof(limit));
+		setsockopt(cam->client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&limit), sizeof(limit));
 		if (handshake(cam, data)) {
 			uint8_t type = 0;
 			uint32_t size = 0;
 			int sentTally = -1;
-			while (cam->running && readMessage(cam->client, type, data, size)) {
-				if (type == MSG_VIDEO)
-					decode(cam, data, size);
-				else if (type == MSG_STATUS)
-					phoneStatus(cam, data);
-				else if (type == MSG_AUDIO)
-					playAudio(cam, data, size);
+			uint64_t sentAt = 0;
+			uint64_t heard = os_gettime_ns();
+			while (cam->running) {
+				int ready = waitData(cam->client);
+				if (ready < 0)
+					break;
+				uint64_t now = os_gettime_ns();
+				if (ready > 0) {
+					if (!readMessage(cam->client, type, data, size))
+						break;
+					heard = now;
+					if (type == MSG_VIDEO)
+						decode(cam, data, size);
+					else if (type == MSG_STATUS)
+						phoneStatus(cam, data);
+					else if (type == MSG_AUDIO)
+						playAudio(cam, data, size);
+				} else if (now - heard > uint64_t(SILENCE_MS) * 1000000) {
+					LOG(LOG_INFO, "sem sinal do celular");
+					break;
+				}
 				if (cam->lastAudio && os_gettime_ns() - cam->lastAudio > 1000000000ULL)
 					stopAudio(cam);
-				// Só esta thread escreve no soquete; os quadros chegam 30 vezes por segundo.
+				// Só esta thread escreve no soquete.
 				std::vector<std::string> commands;
 				{
 					std::lock_guard<std::mutex> guard(cam->settingsLock);
@@ -485,11 +493,13 @@ void videoLoop(PonteCam *cam)
 				for (const std::string &command : commands)
 					sendMessage(cam->client, MSG_COMMAND, command);
 				int tally = cam->tally;
-				if (tally != sentTally) {
-					sentTally = tally;
+				if (tally != sentTally || now - sentAt > HEARTBEAT_NS) {
 					sendMessage(cam->client, MSG_TALLY, std::string(1, char(tally)));
-					LOG(LOG_INFO, "tally: %s",
-					    tally == TALLY_PROGRAM ? "no ar" : tally == TALLY_PREVIEW ? "prévia" : "fora");
+					sentAt = now;
+					if (tally != sentTally)
+						LOG(LOG_INFO, "tally: %s",
+						    tally == TALLY_PROGRAM ? "no ar" : tally == TALLY_PREVIEW ? "prévia" : "fora");
+					sentTally = tally;
 				}
 			}
 			LOG(LOG_INFO, "celular desconectado");
@@ -657,11 +667,6 @@ bool queueCommand(int number, const std::string &command)
 void update(void *data, obs_data_t *settings)
 {
 	auto *cam = static_cast<PonteCam *>(data);
-	{
-		std::lock_guard<std::mutex> guard(cam->settingsLock);
-		cam->audioName = obs_data_get_string(settings, "audio");
-		cam->trimMs = obs_data_get_int(settings, "trim");
-	}
 	if (portFor(settings) != cam->port) {
 		stopVideo(cam);
 		{
@@ -701,17 +706,6 @@ void destroy(void *data)
 	delete cam;
 }
 
-bool addAudioSource(void *list, obs_source_t *source)
-{
-	// O som do próprio celular já vem alinhado; a lista é para microfones de fora.
-	if ((obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) &&
-	    strcmp(obs_source_get_id(source), "pontecam_source") != 0) {
-		const char *name = obs_source_get_name(source);
-		obs_property_list_add_string(static_cast<obs_property_t *>(list), name, name);
-	}
-	return true;
-}
-
 std::string stateLine(PonteCam *cam)
 {
 	std::lock_guard<std::mutex> guard(cam->settingsLock);
@@ -734,12 +728,7 @@ obs_properties_t *properties(void *data)
 			cam);
 	}
 	obs_properties_add_int(props, "camera", "Câmera nº (igual à do app)", 1, 8, 1);
-	obs_property_t *list = obs_properties_add_list(props, "audio", "Sincronizar o áudio de", OBS_COMBO_TYPE_LIST,
-						       OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(list, "(nenhum)", "");
-	obs_enum_sources(addAudioSource, list);
-	obs_properties_add_int(props, "trim", "Ajuste fino do áudio (ms)", -500, 500, 1);
-	obs_properties_add_text(props, "help", "No app: escolha \"Plugin OBS\" e toque em Iniciar. Câmera N usa a porta 9001+N.",
+	obs_properties_add_text(props, "help", "No app, escolha \"Plugin OBS\"; inicie pelo celular ou pelo painel. Câmera N usa a porta 9001+N.",
 				OBS_TEXT_INFO);
 	return props;
 }

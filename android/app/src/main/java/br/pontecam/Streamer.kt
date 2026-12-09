@@ -172,7 +172,7 @@ class Streamer(
     private fun updateTarget() {
         val builder = request ?: return
         val surface = encoderSurface ?: return
-        if (air != null || recorder != null) builder.addTarget(surface) else builder.removeTarget(surface)
+        if (air?.transmit == true || recorder != null) builder.addTarget(surface) else builder.removeTarget(surface)
         applyImage()
     }
 
@@ -187,12 +187,15 @@ class Streamer(
         }
     }
 
-    /** [remote] só é usado no modo plugin: o SRT não tem canal de volta. */
-    fun goLive(link: Link, remote: Remote, onStatus: (String) -> Unit) {
+    /**
+     * Liga ao PC. Com [transmit], envia a imagem; sem, fica em espera (só no modo plugin), mandando o
+     * estado e recebendo comandos. [remote] não serve ao SRT, que não tem canal de volta.
+     */
+    fun connect(link: Link, remote: Remote, transmit: Boolean, onStatus: (String) -> Unit) {
         handler.post {
-            AppLog.i("iniciar envio: $link")
+            AppLog.i("${if (transmit) "iniciar envio" else "em espera"}: $link")
             air?.close()
-            air = OnAir(link, remote, onStatus)
+            air = OnAir(link, remote, transmit, onStatus)
             if (clockHost != link.host) {
                 clock?.stop()
                 clock = null
@@ -242,7 +245,7 @@ class Streamer(
         updateTarget()
         current.start()
         updateAudio()
-        requestKeyFrame()
+        if (current.transmit) requestKeyFrame()
     }
 
     private fun startEncoder() {
@@ -523,7 +526,7 @@ class Streamer(
 
     /** Carimba o quadro com timecode e hora, e o entrega ao envio e à gravação. */
     private fun process(encoded: ByteBuffer, info: MediaCodec.BufferInfo) {
-        val current = air
+        val current = air?.takeIf { it.transmit }
         val file = recorder
         if (current == null && file == null) return
         val sensorUs = info.presentationTimeUs
@@ -582,8 +585,10 @@ class Streamer(
     private inner class OnAir(
         private val link: Link,
         private val remote: Remote,
+        val transmit: Boolean,
         private val onStatus: (String) -> Unit,
     ) : ConnectChecker {
+        private var lastState = ""
         private var client: SrtClient? = null
         private var direct: DirectSender? = null
         @Volatile private var connected = false
@@ -592,17 +597,18 @@ class Streamer(
         private var firstPtsUs = -1L
 
         /** O som só vai pelo plugin. */
-        val sendsAudio get() = direct != null && !closed
+        val sendsAudio get() = transmit && direct != null && !closed
 
         val dropped: Long get() = direct?.dropped ?: client?.droppedVideoFrames ?: 0L
 
         fun audio(pcm: ByteArray, channels: Int, capturePcUs: Long) {
-            if (sendAudio) direct?.sendAudio(pcm, channels, capturePcUs)
+            if (sendAudio && transmit) direct?.sendAudio(pcm, channels, capturePcUs)
         }
 
         /** Aparelho, atraso no celular e controles, para o painel do OBS. */
         private fun state() = DeviceState.read(context).json()
-            .put("atraso_ms", delayMs)
+            .put("transmitindo", transmit)
+            .apply { if (transmit) put("atraso_ms", delayMs) }
             .put("qualidade", profile.toString())
             .apply { microphone?.let { put("audio_db", it.takePeakDb()) } }
             .apply { recording?.let { put("gravando_s", it.first).put("livre_min", it.second) } }
@@ -618,10 +624,17 @@ class Streamer(
                     ::state, remote.onTally, remote.onCommand,
                 ) { ok, message ->
                     connected = ok
-                    AppLog.i(message)
-                    report(message)
+                    val text = when {
+                        transmit -> message
+                        ok -> "Conectado ao OBS  ·  $profile  ·  em espera"
+                        else -> "OBS não encontrado  ·  $profile  ·  pronto"
+                    }
+                    // Sem o OBS, a tentativa se repete a cada poucos segundos: registra só a mudança.
+                    if (text != lastState) AppLog.i(if (ok || transmit) text else "$text ($message)")
+                    lastState = text
+                    report(text)
                 }.also { it.start() }
-            } else {
+            } else if (transmit) {
                 client = SrtClient(this).also {
                     it.setVideoCodec(if (profile.codec == Codec.HEVC) VideoCodec.H265 else VideoCodec.H264)
                     it.setOnlyVideo(true)

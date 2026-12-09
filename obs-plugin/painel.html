@@ -22,7 +22,9 @@
 	dt { color: #9a9ea9; font-size: 11px; }
 	dd { margin: 0; font-size: 15px; font-variant-numeric: tabular-nums; }
 	dd.warn { color: #fbbf24; }
-	.offline dl, .offline details { display: none; }
+	.offline dl, .offline details, .offline .live { display: none; }
+	.live { width: 100%; margin-top: 8px; padding: 7px; border: 0; border-radius: 6px; background: #373b47; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+	.live:hover { background: #454a58; }
 	details { margin-top: 8px; }
 	summary { cursor: pointer; color: #9a9ea9; user-select: none; }
 	h2 { margin: 12px 0 2px; font-size: 13px; }
@@ -67,10 +69,16 @@ function createCard() {
 		box.append(element("dt", "", title), card.values[key]);
 		metrics.append(box);
 	}
+	card.live = element("button", "live");
+	card.live.onclick = () => {
+		card.live.disabled = true;
+		setTimeout(() => card.live.disabled = false, 1500);
+		send(card, "live", !card.transmitting);
+	};
 	card.details = element("details");
 	card.controls = element("div");
 	card.details.append(element("summary", "", "Controles"), card.controls);
-	card.root.append(header, card.state, metrics, card.details);
+	card.root.append(header, card.state, metrics, card.live, card.details);
 	return card;
 }
 
@@ -90,6 +98,7 @@ async function send(card, id, value) {
 function drawControls(card, controls) {
 	card.controls.replaceChildren();
 	for (const control of controls) {
+		if (control.id === "live") continue; // é o botão acima
 		if (control.tipo === "secao") {
 			card.controls.append(element("h2", "", control.titulo));
 		} else if (control.tipo === "nota") {
@@ -133,12 +142,19 @@ function show(card, camera) {
 	const state = camera.estado;
 	card.number = camera.camera;
 	card.name.textContent = camera.nome;
+	// Em espera o celular está ligado ao OBS, mas não manda imagem.
+	const waiting = camera.conectado && !!state && state.transmitindo === false;
+	const sending = camera.conectado && !waiting;
 	card.root.classList.toggle("offline", !camera.conectado);
-	card.root.classList.toggle("program", camera.conectado && camera.tally === 2);
-	card.root.classList.toggle("preview", camera.conectado && camera.tally === 1);
-	card.badge.textContent = camera.tally === 2 ? "NO AR" : camera.tally === 1 ? "PRÉVIA" : "";
+	card.root.classList.toggle("program", sending && camera.tally === 2);
+	card.root.classList.toggle("preview", sending && camera.tally === 1);
+	card.badge.textContent = waiting ? "EM ESPERA" : !sending ? "" :
+		camera.tally === 2 ? "NO AR" : camera.tally === 1 ? "PRÉVIA" : "";
 	card.state.textContent = "Câmera " + camera.camera + " · " +
 		(camera.conectado ? (phone && phone.modelo) || "conectado" : "esperando o celular");
+	card.transmitting = sending;
+	card.live.textContent = sending ? "■ Parar transmissão" : "▶ Iniciar transmissão";
+	card.live.hidden = !(state && (state.controles || []).some(c => c.id === "live"));
 	if (!camera.conectado) return;
 
 	const set = (key, text, warn) => {

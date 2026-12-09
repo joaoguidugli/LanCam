@@ -28,9 +28,20 @@ def medir(segundos):
     threading.Thread(target=responder_relogio, daemon=True).start()
     servidor = socket.create_server(("0.0.0.0", 9002))
     servidor.settimeout(30)
-    conexao, _ = servidor.accept()
     amostras, inicio, recebidos = [], None, 0
     salvar = open(os.environ["PC_SALVAR"], "wb") if os.environ.get("PC_SALVAR") else None
+    while inicio is None:  # a ligação em espera do app não traz vídeo
+        conexao, _ = servidor.accept()
+        amostras, inicio, recebidos = receber(conexao, segundos, salvar)
+        conexao.close()
+    if salvar:
+        salvar.close()
+    print(f"bitrate recebido: {recebidos * 8 / segundos / 1e6:.1f} Mbps")
+    return amostras
+
+
+def receber(conexao, segundos, salvar):
+    amostras, inicio, recebidos = [], None, 0
     try:
         ler(conexao, 4)  # "PCV2"
         while True:
@@ -58,11 +69,7 @@ def medir(segundos):
                 break
     except ConnectionError:
         pass
-    conexao.close()
-    if salvar:
-        salvar.close()
-    print(f"bitrate recebido: {recebidos * 8 / segundos / 1e6:.1f} Mbps")
-    return amostras
+    return amostras, inicio, recebidos
 
 
 if __name__ == "__main__":

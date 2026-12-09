@@ -4,8 +4,11 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 import kotlin.concurrent.thread
 
 /** Ligação com o plugin do OBS por TCP, nos dois sentidos (docs/protocolo-video.md). */
@@ -25,6 +28,7 @@ class DirectSender(
     @Volatile private var waitingKey = true
     private var worker: Thread? = null
     @Volatile private var nextStatus = 0L      // quando mandar o próximo estado (System.nanoTime)
+    @Volatile private var writingSince = 0L    // escrita em andamento (System.nanoTime), 0 se não há
 
     @Volatile var sent = 0L
         private set
@@ -44,15 +48,18 @@ class DirectSender(
                         out.write("PCV2".toByteArray())
                         write(out, HELLO, hello().toByteArray())
                         listen(s)
+                        watchWrites(s)
                         queue.clear()
                         waitingKey = true
                         requestKeyFrame()
                         onState(true, "Conectado ao plugin")
                         nextStatus = 0L
                         while (running) {
-                            val (type, payload) = queue.take()
-                            write(out, type, payload)
-                            if (type == VIDEO) sent++
+                            // Em espera não há quadros: o estado sai mesmo com a fila vazia.
+                            queue.poll(500, TimeUnit.MILLISECONDS)?.let { (type, payload) ->
+                                write(out, type, payload)
+                                if (type == VIDEO) sent++
+                            }
                             // O estado do aparelho vai de carona, a cada 2 s.
                             if (System.nanoTime() >= nextStatus) {
                                 nextStatus = System.nanoTime() + 2_000_000_000L
@@ -71,10 +78,27 @@ class DirectSender(
     }
 
     private fun write(out: DataOutputStream, type: Int, payload: ByteArray) {
+        writingSince = System.nanoTime()
         out.writeInt(payload.size + 1)
         out.writeByte(type)
         out.write(payload)
         out.flush()
+        writingSince = 0L
+    }
+
+    /** Se a rede some, a escrita pode ficar presa por minutos: fecha a conexão para tentar outra. */
+    private fun watchWrites(s: Socket) {
+        writingSince = 0L
+        thread(name = "vigia-envio") {
+            while (running && !s.isClosed) {
+                Thread.sleep(1000)
+                val since = writingSince
+                if (since != 0L && System.nanoTime() - since > 5_000_000_000L) {
+                    AppLog.w("envio parado há 5 s: reconectando")
+                    runCatching { s.close() }
+                }
+            }
+        }
     }
 
     /** Mensagens do PC: resposta do plugin, tally e comandos. */
@@ -82,23 +106,33 @@ class DirectSender(
         thread(name = "recebe-plugin") {
             runCatching {
                 val input = DataInputStream(s.getInputStream())
+                var tally = -1
                 while (running) {
                     val size = input.readInt()
                     if (size < 1 || size > 65536) break
                     val type = input.readUnsignedByte()
                     val payload = ByteArray(size - 1).also { input.readFully(it) }
-                    if (type == WELCOME) AppLog.i("plugin: ${String(payload)}")
+                    if (type == WELCOME) {
+                        AppLog.i("plugin: ${String(payload)}")
+                        // O plugin que manda sinal de vida permite tratar o silêncio como queda.
+                        if (JSONObject(String(payload)).has("pulso")) s.soTimeout = 7000
+                    }
                     if (type == COMMAND && running) {
                         onCommand(String(payload))
                         // O painel vê o efeito logo, sem esperar os 2 s.
                         nextStatus = System.nanoTime() + 200_000_000L
                     }
-                    if (type == TALLY && payload.size == 1 && running) {
-                        AppLog.i("tally=${payload[0]}")
-                        onTally(payload[0].toInt())
+                    // O tally se repete como sinal de vida; só a mudança interessa.
+                    if (type == TALLY && payload.size == 1 && running && payload[0].toInt() != tally) {
+                        tally = payload[0].toInt()
+                        AppLog.i("tally=$tally")
+                        onTally(tally)
                     }
                 }
+            }.onFailure {
+                if (running && it is SocketTimeoutException) AppLog.w("plugin em silêncio: reconectando")
             }
+            runCatching { s.close() }
         }
     }
 

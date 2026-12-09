@@ -48,6 +48,12 @@ celular.
 
 Protocolo em `docs/protocolo-video.md`.
 
+**Iniciar pelo OBS:** no modo plugin, o app aberto fica **em espera**, ligado ao plugin sem mandar
+imagem; o painel tem **Iniciar transmissão** e **Parar transmissão**. Se a rede cair ou o OBS fechar, o
+envio volta sozinho. O app precisa estar na frente, com a tela desbloqueada (a **Tela preta** poupa
+bateria). Em **Ajustes → Iniciar sozinho ao abrir o app**, basta abrir o app para transmitir. Se o IP do
+PC mudar, é preciso corrigir no celular.
+
 **Baixo atraso:** em **Ajustes**, ou em **Controles** no painel. Tira cerca de 33 ms em 4K30, mas a
 imagem fica com mais contraste e menos detalhe fino. Vem desligado e só aparece em aparelhos com o
 modo (testado no G86), na câmera traseira a 30 fps. Ligar ou desligar reabre a câmera; se estiver

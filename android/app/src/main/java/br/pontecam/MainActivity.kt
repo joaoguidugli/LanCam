@@ -72,6 +72,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var surfaceReady = false
     private var streamer: Streamer? = null     // câmera aberta (prévia e envio)
     private var live = false
+    private var standbyLink: Link? = null      // ligação em espera, sem transmitir
+    private var standbyStatus: String? = null
+    private var autoStartPending = false
     private var recording = false
     private lateinit var recordButton: TextView
     private lateinit var recordInfo: TextView
@@ -197,6 +200,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val caps = currentCaps() ?: return emptyList()
         return buildList {
             add(Control.Section("Câmera"))
+            // No painel do OBS vira o botão de iniciar e parar.
+            add(Control.Toggle("live", "Transmitir", live) {
+                if (it != live) { if (it) goLive() else stopLive() }
+            })
             if (lenses.size > 1) {
                 add(Control.Choice("lens", "Lente", lenses.mapIndexed { index, it -> it.label to index },
                     lenses.indexOf(lens)) { selectLens(lenses[it]) })
@@ -228,8 +235,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         AppLog.i("comando do PC: $text")
         val changed = controls().applyCommand(command)
         if (!changed) return AppLog.w("comando recusado: $text")
-        // Lente, baixo atraso, tela preta, gravação e áudio já se resolvem sozinhos; o resto é imagem.
-        if (command.optString("id") !in listOf("lens", "lowLatency", "blackout", "record", "audio")) {
+        // Transmissão, lente, baixo atraso, tela preta, gravação e áudio já se resolvem sozinhos; o resto é imagem.
+        if (command.optString("id") !in listOf("live", "lens", "lowLatency", "blackout", "record", "audio")) {
             applyImageChange()
             showControls()
         } else {
@@ -335,6 +342,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         latency = field("Buffer SRT (ms)", "latency", "40", InputType.TYPE_CLASS_NUMBER)
         for (i in first until content.childCount) srtOnly.add(content.getChildAt(i))
         showModeFields()
+        content.addView(Ui.caption(this, "Iniciar sozinho ao abrir o app"))
+        content.addView(Ui.pillToggle(this, listOf("Desligado", "Ligado"), if (prefs.getBoolean("autoStart", false)) 1 else 0) {
+            prefs.edit().putBoolean("autoStart", it == 1).apply()
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 6) })
         content.addView(Ui.tile(this, R.drawable.ic_settings, "Diagnóstico", ::showReport),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(this@MainActivity, 14) })
         content.addView(Ui.caption(this, "Registro de problemas"))
@@ -436,6 +447,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun togglePanel(panel: View) {
+        val settingsWereOpen = settingsPanel.visibility == View.VISIBLE
         val open = panel.visibility != View.VISIBLE
         imagePanel.visibility = View.GONE
         settingsPanel.visibility = View.GONE
@@ -443,6 +455,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         Ui.setSelected(imageButton, imagePanel.visibility == View.VISIBLE)
         Ui.setSelected(settingsButton, settingsPanel.visibility == View.VISIBLE)
         scheduleHide()
+        // IP, modo ou número da câmera podem ter mudado.
+        if (settingsWereOpen && settingsPanel.visibility != View.VISIBLE) updateStandby()
     }
 
     private val panelOpen get() = imagePanel.visibility == View.VISIBLE || settingsPanel.visibility == View.VISIBLE
@@ -612,7 +626,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun showIdle() {
-        showStatus("$profile  ·  pronto")
+        showStatus(standbyStatus ?: "$profile  ·  pronto")
     }
 
     /** Mudança que exige reabrir a câmera; se estava no ar, volta ao ar. */
@@ -721,11 +735,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             it.setAudio(audioWanted)
             it.open()
         }
+        updateStandby()
+        if (autoStartPending) {
+            autoStartPending = false
+            surfaceView.post { if (!live) goLive() }
+        }
     }
 
     private fun closeCamera() {
         stopRecording()
-        stopLive()
+        stopLive(standby = false)
         streamer?.close()
         streamer = null
         framing.focus = null
@@ -741,14 +760,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             showStatus("Informe o IP do PC em Ajustes")
             return
         }
-        val buffer = (latency.text.toString().toIntOrNull() ?: 40).coerceIn(10, 2000)
-        // Cada celular usa uma porta: câmera 1 = 9002, câmera 2 = 9003...
-        val number = (camera.text.toString().toIntOrNull() ?: 1).coerceIn(1, 8)
+        val link = currentLink() ?: return
         prefs.edit()
-            .putString("camera", number.toString())
+            .putString("camera", cameraNumber.toString())
             .putString("host", address)
             .putString("bitrateMbps", bitrate.text.toString().trim())
-            .putString("latency", buffer.toString())
+            .putString("latency", link.latencyMs.toString())
             .apply()
 
         // Bitrate mudou desde que a câmera abriu: o codificador precisa ser recriado.
@@ -757,43 +774,83 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (!recording && open != null && open.bitrate != minOf(wantedBitrate(), profile?.maxBitrate ?: 0)) {
             open.close()
             streamer = null
+            standbyLink = null
+            standbyStatus = null
             surfaceView.postDelayed(::goLive, 500)
             return
         }
         openCamera()
         val current = streamer ?: return
 
-        // Os medidores em tools/ forçam o modo com --ez plugin.
-        val link = Link(address, intent.getBooleanExtra("plugin", pluginMode), 9001 + number, 9000, buffer)
-        // Avisos de um envio já encerrado não podem sobrescrever o estado atual.
-        val session = ++sessions
         live = true
-        val remote = Remote(
-            onTally = { state -> runOnUiThread { if (session == sessions) showTally(state) } },
-            controls = { publishedControls },
-            onCommand = { command -> runOnUiThread { if (session == sessions) remoteCommand(command) } },
-        )
-        publishControls()
-        current.goLive(link, remote) { message ->
-            runOnUiThread {
-                if (session == sessions && SystemClock.uptimeMillis() >= noteUntil) showStatus(message)
-            }
-        }
+        standbyLink = null
+        standbyStatus = null
+        connect(current, link, transmit = true)
         showStartButton(running = true)
         if (settingsPanel.visibility == View.VISIBLE) togglePanel(settingsPanel) else scheduleHide()
     }
 
-    private fun stopLive() {
+    /** O PC escolhido em Ajustes; nulo sem IP. */
+    private fun currentLink(): Link? {
+        val address = host.text.toString().trim()
+        if (address.isEmpty()) return null
+        val buffer = (latency.text.toString().toIntOrNull() ?: 40).coerceIn(10, 2000)
+        // Os medidores em tools/ forçam o modo com --ez plugin.
+        // Cada celular usa uma porta: câmera 1 = 9002, câmera 2 = 9003...
+        return Link(address, intent.getBooleanExtra("plugin", pluginMode), 9001 + cameraNumber, 9000, buffer)
+    }
+
+    private fun connect(current: Streamer, link: Link, transmit: Boolean) {
+        // Avisos de uma ligação já encerrada não podem sobrescrever o estado atual.
+        val session = ++sessions
+        val remote = Remote(
+            onTally = { state -> runOnUiThread { if (session == sessions && live) showTally(state) } },
+            controls = { publishedControls },
+            onCommand = { command -> runOnUiThread { if (session == sessions) remoteCommand(command) } },
+        )
+        publishControls()
+        current.connect(link, remote, transmit) { message ->
+            runOnUiThread {
+                if (session != sessions) return@runOnUiThread
+                if (!transmit) standbyStatus = message
+                if (SystemClock.uptimeMillis() >= noteUntil) showStatus(message)
+            }
+        }
+    }
+
+    /** Com o app aberto e sem transmitir, fica ligado ao plugin para o OBS poder iniciar. */
+    private fun updateStandby() {
+        val current = streamer ?: return
+        if (live) return
+        val link = currentLink()?.takeIf { it.pluginMode }
+        if (link == standbyLink) return
+        standbyLink = link
+        standbyStatus = null
+        if (link != null) {
+            prefs.edit().putString("host", link.host).putString("camera", cameraNumber.toString()).apply()
+            connect(current, link, transmit = false)
+        } else {
+            sessions++
+            current.goOffline()
+            showIdle()
+        }
+    }
+
+    private fun stopLive(standby: Boolean = true) {
         val wasLive = live
         live = false
         sessions++
         noteUntil = 0
+        standbyLink = null
+        standbyStatus = null
         streamer?.goOffline()
         showTally(DirectSender.TALLY_OFF)
         showStartButton(running = false)
         setControlsHidden(false)
         scheduleHide()
         if (wasLive) showIdle()
+        if (standby) updateStandby()
+        publishControls()
     }
 
     private val cameraNumber get() = (camera.text.toString().toIntOrNull() ?: 1).coerceIn(1, 8)
@@ -879,6 +936,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onStart() {
         super.onStart()
+        autoStartPending = prefs.getBoolean("autoStart", false)
         updateDeviceInfo.run()
         openCamera()
     }
