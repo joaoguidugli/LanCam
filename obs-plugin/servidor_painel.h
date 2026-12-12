@@ -24,6 +24,9 @@ public:
 	std::function<bool(int, const std::string &)> command;
 	// QR de pareamento da câmera N, em SVG; vazio se não der.
 	std::function<std::string(int)> qr;
+	// Sincronia de áudio: estado em JSON e pedidos do painel.
+	std::function<std::string()> sync;
+	std::function<bool(const std::string &)> syncCommand;
 
 	bool start()
 	{
@@ -149,6 +152,13 @@ private:
 			      std::string(reinterpret_cast<const char *>(PANEL_HTML), sizeof(PANEL_HTML)));
 		} else if (line.rfind("GET /api/cameras ", 0) == 0) {
 			reply(client, "200 OK", "application/json", cameras());
+		} else if (line.rfind("GET /api/sync ", 0) == 0) {
+			reply(client, "200 OK", "application/json", sync());
+		} else if (line.rfind("POST /api/sync ", 0) == 0) {
+			if (header(head, "x-lancam") != "1")
+				return reply(client, "403 Forbidden", "text/plain", "");
+			bool ok = syncCommand(request.substr(headEnd + 4, length));
+			reply(client, ok ? "200 OK" : "409 Conflict", "text/plain", "");
 		} else if (line.rfind("GET /api/qr?camera=", 0) == 0) {
 			// Leva o código de pareamento: o cabeçalho impede outro site de pedir a imagem.
 			if (header(head, "x-lancam") != "1")

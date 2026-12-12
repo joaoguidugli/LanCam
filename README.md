@@ -118,6 +118,26 @@ ao próprio PC.
 **Vários celulares:** dê a cada um um número em **Câmera nº** (1 a 8) e crie uma fonte com o mesmo
 número. Ainda não testado com mais de um.
 
+## Sincronia com uma mesa de som
+
+Para o áudio de uma mesa ou interface (por exemplo, as entradas 1-2 de uma Behringer XR18) bater com
+uma ou várias câmeras:
+
+1. No OBS, adicione a mesa como fonte (**Captura de entrada de áudio**).
+2. No painel LanCam, em **Sincronia de áudio**, marque as câmeras e as entradas de áudio e clique em
+   **Ligar sincronia**.
+3. Num celular, ligue o áudio (nos **Controles** da câmera ou em Ajustes) e inicie a transmissão. Ele
+   precisa ouvir o mesmo som que a mesa.
+4. Na entrada de áudio, clique em **Calibrar** e fale ou bata palmas por 10 segundos.
+5. Silencie a fonte LanCam no mixer: o som que vai ao ar é o da mesa.
+
+Com a sincronia ligada, as câmeras marcadas são mostradas **180 ms** depois da captura (ajustável), por
+isso ficam alinhadas entre si, dentro de um quadro. Esse atraso é maior que o normal: é o preço da
+sincronia. O painel mostra em quanto tempo cada câmera chega e quanto cada entrada está sendo atrasada.
+
+A calibração vale enquanto a mesa e o buffer do driver não mudarem. Sem celular por perto, ajuste com os
+botões de **+** e **−**, conferindo com uma palma gravada.
+
 ## Atraso medido
 
 Em 4K30 HEVC, por Wi-Fi, da captura até o OBS: cerca de **125 a 140 ms**, ou **90 a 105 ms** com baixo
@@ -148,7 +168,7 @@ O botão **Diagnóstico** mostra o que o aparelho oferece; o app monta a tela a 
 
 - Testar em outros aparelhos, com vários celulares e em uso longo (calor, bateria e som).
 - Um instalador para o plugin (hoje é um ZIP para copiar).
-- Sincronia de microfones externos, que será um plugin separado.
+- Testar a sincronia com a mesa de som em uso real e com várias câmeras.
 
 ## Código
 

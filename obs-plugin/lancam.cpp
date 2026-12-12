@@ -25,7 +25,9 @@ extern "C" {
 #include <thread>
 #include <vector>
 
+#include "segurar_quadros.h"
 #include "servidor_painel.h"
+#include "sincronia.h"
 #include "vendor/qrcodegen/qrcodegen.hpp"
 
 OBS_DECLARE_MODULE()
@@ -75,7 +77,11 @@ struct LanCam {
 	std::string hello;
 	std::string status;
 	std::vector<std::string> commands;
-	std::atomic<int> delayMs{-1}; // da captura até o OBS
+	std::atomic<int> delayMs{-1};   // da captura até aparecer no OBS
+	std::atomic<int> arrivalMs{-1}; // da captura até chegar decodificado (95% dos quadros)
+	FrameHolder holder;             // usado quando a sincronia está ligada
+	bool holding = false;
+	std::atomic<bool> inSync{true}; // escolhida no painel para a sincronia
 
 	std::atomic<int> tally{TALLY_OFF};
 	float sinceTallyCheck = 0;
@@ -249,14 +255,42 @@ void report(LanCam *cam, uint64_t captured, const AVFrame *decoded)
 	cam->lastReport = now;
 	std::sort(cam->delays.begin(), cam->delays.end());
 	int64_t median = cam->delays[cam->delays.size() / 2];
+	int64_t slow = cam->delays[cam->delays.size() * 95 / 100];
 	cam->delays.clear();
-	cam->delayMs = int((median + 500) / 1000);
+	int hold = cam->inSync ? avsync::holdMs() : 0;
+	cam->arrivalMs = int((slow + 500) / 1000);
+	cam->delayMs = std::max(int((median + 500) / 1000), hold);
 
 	char timecode[AV_TIMECODE_STR_SIZE] = "--:--:--:--";
 	const AVFrameSideData *side = av_frame_get_side_data(decoded, AV_FRAME_DATA_S12M_TIMECODE);
 	if (side)
 		av_timecode_make_smpte_tc_string(timecode, reinterpret_cast<const uint32_t *>(side->data)[1], 1);
-	LOG(LOG_INFO, "atraso até o OBS %.1f ms, TC %s", median / 1000.0, timecode);
+	if (!hold)
+		LOG(LOG_INFO, "atraso até o OBS %.1f ms, TC %s", median / 1000.0, timecode);
+	else
+		LOG(slow / 1000 > hold ? LOG_WARNING : LOG_INFO,
+		    "atraso até o OBS %.1f ms (95%% até %.1f), mostrado em %d ms para sincronizar%s, TC %s",
+		    median / 1000.0, slow / 1000.0, hold,
+		    slow / 1000 > hold ? ": CHEGA TARDE, aumente o atraso das câmeras" : "", timecode);
+}
+
+// Mostra já ou, com a sincronia ligada, no instante "captura + atraso das câmeras".
+void present(LanCam *cam, const AVFrame *image, uint64_t captured)
+{
+	int hold = captured && cam->inSync ? avsync::holdMs() : 0;
+	if (!hold) {
+		if (cam->holding)
+			cam->holder.clear();
+		cam->holding = false;
+		showFrame(cam->source, image);
+		return;
+	}
+	cam->holding = true;
+	int64_t wait = int64_t(captured) + int64_t(hold) * 1000 - int64_t(unixMicros());
+	if (wait > 0 && wait < 1000000)
+		cam->holder.push(image, os_gettime_ns() + uint64_t(wait) * 1000);
+	else
+		showFrame(cam->source, image);
 }
 
 void decode(LanCam *cam, std::vector<uint8_t> &data, uint32_t size)
@@ -274,23 +308,10 @@ void decode(LanCam *cam, std::vector<uint8_t> &data, uint32_t size)
 				continue;
 			image = cam->copy;
 		}
-		obs_source_frame out{};
-		out.width = uint32_t(cam->frame->width);
-		out.height = uint32_t(cam->frame->height);
-		out.timestamp = os_gettime_ns();
-		if (image->format == AV_PIX_FMT_NV12)
-			out.format = VIDEO_FORMAT_NV12;
-		else if (image->format == AV_PIX_FMT_YUV420P)
-			out.format = VIDEO_FORMAT_I420;
-		else
-			continue;
-		for (int i = 0; i < 3 && image->data[i]; i++) {
-			out.data[i] = image->data[i];
-			out.linesize[i] = uint32_t(image->linesize[i]);
-		}
-		video_format_get_parameters_for_format(VIDEO_CS_709, VIDEO_RANGE_PARTIAL, out.format, out.color_matrix,
-						       out.color_range_min, out.color_range_max);
-		obs_source_output_video(cam->source, &out);
+		// A cópia da placa de vídeo pode vir com sobra nas bordas.
+		image->width = cam->frame->width;
+		image->height = cam->frame->height;
+		present(cam, image, captured);
 		report(cam, captured, cam->frame);
 	}
 }
@@ -308,6 +329,10 @@ void playAudio(LanCam *cam, const std::vector<uint8_t> &data, uint32_t size)
 	uint64_t now = os_gettime_ns();
 	uint64_t timestamp = now;
 	if (captured) {
+		// Para a calibração da sincronia, que compara este som com o da mesa.
+		double heardAt = double(now) / 1e9 - double(int64_t(unixMicros()) - int64_t(captured)) / 1e6;
+		avsync::phoneAudio(cam, data.data() + 9, (size - 9) / (2 * channels), channels, heardAt);
+
 		// Toca quando o quadro capturado no mesmo instante estiver na tela: o OBS segura o som
 		// até lá. Antes de saber o atraso do vídeo não há como alinhar.
 		int delay = cam->delayMs;
@@ -575,11 +600,13 @@ void videoLoop(LanCam *cam)
 			cam->commands.clear();
 		}
 		cam->delayMs = -1;
+		cam->arrivalMs = -1;
 		cam->delays.clear();
 		cam->lastReport = 0;
 		stopAudio(cam);
 		closeDecoder(cam);
 		closeAtomic(cam->client);
+		cam->holder.clear();
 		obs_source_output_video(cam->source, nullptr);
 	}
 }
@@ -726,6 +753,66 @@ bool queueCommand(int number, const std::string &command)
 	return false;
 }
 
+// O que o painel mostra da sincronia: estado geral, câmeras e entradas de áudio.
+std::string syncJson()
+{
+	obs_data_t *out = obs_data_create();
+	obs_data_set_bool(out, "ligada", avsync::on);
+	obs_data_set_int(out, "atraso_ms", avsync::hold);
+	obs_data_array_t *cameras = obs_data_array_create();
+	{
+		std::lock_guard<std::mutex> list(registryLock);
+		for (LanCam *cam : registry) {
+			std::lock_guard<std::mutex> guard(cam->settingsLock);
+			obs_data_t *item = obs_data_create();
+			obs_data_set_string(item, "nome", obs_source_get_name(cam->source));
+			obs_data_set_int(item, "camera", cam->port - VIDEO_PORT + 1);
+			obs_data_set_bool(item, "incluida", cam->inSync);
+			obs_data_set_bool(item, "conectada", !cam->hello.empty());
+			obs_data_set_int(item, "chega_ms", cam->arrivalMs);
+			obs_data_array_push_back(cameras, item);
+			obs_data_release(item);
+		}
+	}
+	obs_data_set_array(out, "cameras", cameras);
+	obs_data_array_release(cameras);
+	obs_data_array_t *inputs = avsync::inputsData();
+	obs_data_set_array(out, "entradas", inputs);
+	obs_data_array_release(inputs);
+	std::string text = obs_data_get_json(out);
+	obs_data_release(out);
+	return text;
+}
+
+// Põe ou tira uma câmera da sincronia; a escolha fica salva nas configurações da fonte.
+bool includeCamera(const std::string &name, bool include)
+{
+	obs_source_t *source = obs_get_source_by_name(name.c_str());
+	if (!source)
+		return false;
+	bool ours = strcmp(obs_source_get_unversioned_id(source), avsync::CAMERA_ID) == 0;
+	if (ours) {
+		obs_data_t *settings = obs_source_get_settings(source);
+		obs_data_set_bool(settings, "sync", include);
+		obs_source_update(source, settings);
+		obs_data_release(settings);
+	}
+	obs_source_release(source);
+	return ours;
+}
+
+bool syncCommand(const std::string &body)
+{
+	obs_data_t *request = obs_data_create_from_json(body.c_str());
+	if (!request)
+		return false;
+	bool ok = strcmp(obs_data_get_string(request, "acao"), "camera") == 0
+			  ? includeCamera(obs_data_get_string(request, "nome"), obs_data_get_bool(request, "valor"))
+			  : avsync::command(request);
+	obs_data_release(request);
+	return ok;
+}
+
 // Os endereços IPv4 deste PC na rede; o celular escolhe o que for da rede dele.
 std::string localAddresses()
 {
@@ -779,6 +866,7 @@ std::string pairingQr(int number)
 void update(void *data, obs_data_t *settings)
 {
 	auto *cam = static_cast<LanCam *>(data);
+	cam->inSync = obs_data_get_bool(settings, "sync");
 	if (portFor(settings) != cam->port) {
 		stopVideo(cam);
 		{
@@ -797,6 +885,7 @@ void *create(obs_data_t *settings, obs_source_t *source)
 	obs_source_set_async_unbuffered(source, true);
 	obs_source_set_audio_active(source, false); // só entra no mixer quando houver som
 	clockAcquire();
+	cam->holder.start(source);
 	startVideo(cam);
 	update(cam, settings);
 	{
@@ -814,6 +903,7 @@ void destroy(void *data)
 		registry.erase(std::remove(registry.begin(), registry.end(), cam), registry.end());
 	}
 	stopVideo(cam);
+	cam->holder.stop();
 	clockRelease();
 	delete cam;
 }
@@ -873,9 +963,19 @@ bool obs_module_load(void)
 	info.update = update;
 	info.get_properties = properties;
 	info.video_tick = tick;
-	info.get_defaults = [](obs_data_t *settings) { obs_data_set_default_int(settings, "camera", 1); };
+	info.get_defaults = [](obs_data_t *settings) {
+		obs_data_set_default_int(settings, "camera", 1);
+		obs_data_set_default_bool(settings, "sync", true);
+	};
 	info.icon_type = OBS_ICON_TYPE_CAMERA;
 	obs_register_source(&info);
+	avsync::registerFilter();
+	if (char *path = obs_module_config_path("sincronia.json")) {
+		avsync::load(path);
+		bfree(path);
+	}
+	panel.sync = syncJson;
+	panel.syncCommand = syncCommand;
 
 	panel.cameras = camerasJson;
 	panel.command = queueCommand;

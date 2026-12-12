@@ -36,6 +36,20 @@
 	label.check { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
 	#brand { display: flex; align-items: center; gap: 8px; margin: 0 0 8px 2px; font-size: 16px; }
 	#brand b { color: #38bdf8; }
+	#sync.active { border-color: #38bdf8; }
+	#sync.active .badge { color: #38bdf8; }
+	.row { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+	.row input { margin: 0; flex: none; }
+	.row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.row .info { color: #9a9ea9; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+	.row .info.warn { color: #fbbf24; }
+	.input { margin: 4px 0 0 20px; padding-left: 8px; border-left: 2px solid #373b47; }
+	.delay { font-size: 15px; font-variant-numeric: tabular-nums; }
+	.steps { display: flex; gap: 4px; margin-top: 4px; }
+	.steps button, .calibrate { flex: 1; padding: 5px; border: 0; border-radius: 6px; background: #373b47; color: inherit; font: inherit; cursor: pointer; }
+	.calibrate { width: 100%; margin-top: 6px; font-weight: 600; }
+	.steps button:hover, .calibrate:hover { background: #454a58; }
+	.calibrate:disabled { cursor: default; color: #38bdf8; }
 </style>
 </head>
 <body>
@@ -50,6 +64,18 @@
 </svg><span>Lan<b>Cam</b></span></div>
 <div id="empty">Carregando…</div>
 <div id="list"></div>
+<section id="sync" class="camera" hidden>
+	<header><h1>Sincronia de áudio</h1><span class="badge" id="syncBadge"></span></header>
+	<div class="state">Alinha o som de mesas e microfones com as câmeras.</div>
+	<button class="pair" id="syncSwitch"></button>
+	<h2>Câmeras</h2>
+	<div id="syncCameras"></div>
+	<h2>Entradas de áudio</h2>
+	<div id="syncInputs"></div>
+	<h2>Atraso das câmeras: <span id="holdText"></span></h2>
+	<input type="range" id="hold" min="80" max="600" step="5" aria-label="Atraso das câmeras em milissegundos">
+	<span class="note" id="holdNote"></span>
+</section>
 <script>
 "use strict";
 const list = document.getElementById("list");
@@ -258,6 +284,144 @@ async function refresh() {
 	setTimeout(refresh, 700);
 }
 refresh();
+
+// ---- Sincronia de áudio ----
+const sync = {
+	root: document.getElementById("sync"), badge: document.getElementById("syncBadge"),
+	toggle: document.getElementById("syncSwitch"), cameras: document.getElementById("syncCameras"),
+	inputs: document.getElementById("syncInputs"), hold: document.getElementById("hold"),
+	holdText: document.getElementById("holdText"), holdNote: document.getElementById("holdNote"),
+	on: false, cameraRows: new Map(), inputRows: new Map(),
+};
+
+async function sendSync(request) {
+	try {
+		await fetch("/api/sync", {
+			method: "POST",
+			headers: { "X-LanCam": "1", "Content-Type": "application/json" },
+			body: JSON.stringify(request),
+		});
+	} catch (error) { /* o próximo ciclo mostra o estado real */ }
+}
+sync.toggle.onclick = () => sendSync({ acao: "ligar", valor: !sync.on });
+sync.hold.oninput = () => sync.holdText.textContent = sync.hold.value + " ms";
+sync.hold.onchange = () => { sync.hold.blur(); sendSync({ acao: "atraso", valor: Number(sync.hold.value) }); };
+
+// Uma linha com caixa de marcar, nome e um recado à direita.
+function checkRow(name, onChange) {
+	const row = { root: element("div"), line: element("label", "row") };
+	row.box = element("input");
+	row.box.type = "checkbox";
+	row.box.onchange = () => {
+		row.pending = Date.now() + 1500; // não desfaz a marca antes de o OBS responder
+		onChange(row.box.checked);
+	};
+	row.name = element("span", "name", name);
+	row.info = element("span", "info");
+	row.line.append(row.box, row.name, row.info);
+	row.root.append(row.line);
+	return row;
+}
+
+function inputRow(name) {
+	const row = checkRow(name, value => sendSync({ acao: "entrada", nome: name, valor: value }));
+	row.panel = element("div", "input");
+	row.delay = element("div", "delay");
+	const steps = element("div", "steps");
+	for (const step of [-10, -1, 1, 10]) {
+		const button = element("button", "", (step > 0 ? "+" : "−") + Math.abs(step) + " ms");
+		button.onclick = () => {
+			row.fine += step;
+			sendSync({ acao: "ajuste", nome: name, valor: row.fine });
+		};
+		steps.append(button);
+	}
+	row.calibrate = element("button", "calibrate");
+	row.calibrate.onclick = () => sendSync({ acao: "calibrar", nome: name });
+	row.message = element("span", "note");
+	row.panel.append(row.delay, steps, row.calibrate, row.message);
+	row.root.append(row.panel);
+	return row;
+}
+
+// Mantém na tela uma linha por item, sem recriar as que já existem.
+function rows(map, box, items, create, show, emptyText) {
+	const seen = new Set();
+	for (const item of items) {
+		if (!map.has(item.nome)) {
+			map.set(item.nome, create(item.nome));
+			box.append(map.get(item.nome).root);
+		}
+		seen.add(item.nome);
+		const row = map.get(item.nome);
+		if (!(row.pending > Date.now())) row.box.checked = item.incluida;
+		show(row, item);
+	}
+	for (const [key, row] of map) {
+		if (!seen.has(key)) {
+			row.root.remove();
+			map.delete(key);
+		}
+	}
+	let note = box.querySelector(":scope > .none");
+	if (!items.length && !note) box.append(element("span", "note none", emptyText));
+	if (items.length && note) note.remove();
+}
+
+function showSync(data) {
+	sync.root.hidden = false;
+	sync.on = data.ligada;
+	sync.root.classList.toggle("active", data.ligada);
+	sync.badge.textContent = data.ligada ? "LIGADA" : "DESLIGADA";
+	sync.toggle.textContent = data.ligada ? "■ Desligar sincronia" : "▶ Ligar sincronia";
+
+	rows(sync.cameraRows, sync.cameras, data.cameras,
+		name => checkRow(name, value => sendSync({ acao: "camera", nome: name, valor: value })),
+		(row, camera) => {
+			row.name.textContent = camera.camera + " · " + camera.nome;
+			const arrives = camera.chega_ms;
+			const late = data.ligada && camera.incluida && arrives > data.atraso_ms;
+			row.info.classList.toggle("warn", late);
+			row.info.textContent = !camera.conectada || arrives < 0 ? "sem sinal" :
+				!data.ligada || !camera.incluida ? "chega em " + arrives + " ms" :
+				late ? "⚠ chega em " + arrives + " ms" :
+				arrives + " ms + " + (data.atraso_ms - arrives) + " de espera";
+		}, "Nenhuma fonte LanCam nas cenas.");
+
+	rows(sync.inputRows, sync.inputs, data.entradas, inputRow, (row, input) => {
+		row.panel.hidden = !input.incluida;
+		row.info.textContent = !input.incluida ? "" : data.ligada ? "+" + input.atraso_ms + " ms" : "sem atraso";
+		if (!input.incluida) return;
+		row.fine = input.ajuste_ms;
+		row.delay.textContent = data.ligada
+			? "Atrasada em " + input.atraso_ms + " ms (ajuste " + (input.ajuste_ms > 0 ? "+" : "") + input.ajuste_ms + ")"
+			: "Ligue a sincronia para atrasar";
+		row.calibrate.disabled = input.calibrando;
+		row.calibrate.textContent = input.calibrando ? "Ouvindo… fale ou bata palmas" : "Calibrar (10 s de fala ou palmas)";
+		row.message.textContent = input.calibrando ? "" : input.mensagem ||
+			"Para calibrar, um celular precisa estar no ar com o áudio ligado, ouvindo o mesmo som.";
+	}, "Nenhuma entrada de áudio no OBS. Adicione uma em Fontes → Captura de entrada de áudio.");
+
+	if (document.activeElement !== sync.hold && !holding) {
+		sync.hold.value = data.atraso_ms;
+		sync.holdText.textContent = data.atraso_ms + " ms";
+	}
+	const slow = data.cameras.filter(c => c.incluida && c.conectada && c.chega_ms > data.atraso_ms);
+	sync.holdNote.textContent = slow.length
+		? "Há câmera chegando depois disso: aumente para pelo menos " +
+			(Math.ceil((Math.max(...slow.map(c => c.chega_ms)) + 15) / 5) * 5) + " ms."
+		: "Quanto menor, menos atraso na imagem; precisa ser maior que o tempo da câmera mais lenta.";
+}
+
+async function refreshSync() {
+	try {
+		showSync(await (await fetch("/api/sync")).json());
+	} catch (error) {
+		sync.root.hidden = true;
+	}
+	setTimeout(refreshSync, 700);
+}
+refreshSync();
 </script>
 </body>
 </html>
