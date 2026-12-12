@@ -5,7 +5,8 @@ $raiz = Split-Path $PSScriptRoot
 & "$raiz\obs-plugin\compilar.ps1" -SemInstalar
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$versao = [regex]::Match((Get-Content "$raiz\android\app\build.gradle.kts" -Raw), 'versionName = "([^"]+)"').Groups[1].Value
+# Versão do plugin; o app segue na dele (build.gradle.kts), e o protocolo é o mesmo.
+$versao = '0.1.1'
 $dist = "$raiz\dist"
 $pasta = "$dist\plugin"
 if (Test-Path $pasta) { Remove-Item $pasta -Recurse -Force }

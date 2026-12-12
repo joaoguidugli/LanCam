@@ -3,7 +3,7 @@ LanCam: plugin do OBS para usar um celular Android como câmera
 
 Precisa de Windows 64 bits e OBS Studio (testado com o 32.2.1).
 O app LanCam, no celular, é instalado à parte (Android 12 ou mais novo).
-App e plugin precisam ser da mesma versão.
+Plugin 0.1.1: funciona com o app 0.1 (o protocolo não mudou).
 
 
 INSTALAR
@@ -33,6 +33,22 @@ PRIMEIRO USO
 
 Use em redes de confiança: vídeo e áudio não são criptografados.
 
+
+SINCRONIA COM UMA MESA DE SOM (novidade da 0.1.1)
+
+Faz o áudio de uma mesa ou interface (por exemplo, uma Behringer XR18) bater
+com uma ou mais câmeras.
+
+1. No OBS, adicione a mesa como fonte: "Captura de entrada de áudio".
+2. No painel LanCam, em "Sincronia de áudio", marque as câmeras e as
+   entradas de áudio e clique em "Ligar sincronia".
+3. Num celular, ligue o áudio e deixe a transmissão no ar; ele precisa ouvir
+   o mesmo som que a mesa.
+4. Na entrada de áudio, clique em "Calibrar" e fale ou bata palmas por 10 s.
+5. Silencie a fonte LanCam no mixer: o som que vai ao ar é o da mesa.
+
+Com a sincronia ligada, as câmeras aparecem 180 ms depois da captura
+(ajustável no painel).
 
 DESINSTALAR
 
